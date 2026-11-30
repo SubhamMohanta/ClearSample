@@ -108,6 +108,16 @@ production. The sign-in itself is tested separately with the real Auth.js in
 `tests/integration/login-flow.test.ts`: CSRF token, password check, the
 encrypted session cookie, a tampered cookie, and sign-out.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and every push to
+`main`: typecheck, unit tests, integration tests, then a production build. It
+needs no secrets. The integration tests start their own temporary PostgreSQL,
+as they do locally. Results appear in the **Checks** tab of a pull request.
+
+GitHub Actions is free for public repositories. Private repositories get a
+limited number of free minutes per month, and that allowance can change.
+
 ## Trying the API by hand
 
 Sign-in uses Auth.js, which needs a CSRF token. With `curl`:

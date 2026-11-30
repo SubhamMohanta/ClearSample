@@ -1,0 +1,59 @@
+# Continuous integration: runs on every pull request and every push to main.
+#
+# It uses only the free GitHub-hosted runner. No secrets are needed:
+# - the integration tests start their own temporary PostgreSQL (embedded-postgres),
+#   exactly as they do locally;
+# - the build gets placeholder values, because `next build` never connects to
+#   the database (every API route is rendered on request).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The workflow only reads the repository; it cannot push or change anything.
+permissions:
+  contents: read
+
+# A new push to the same branch cancels the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck, test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      # `npm ci` installs exactly what package-lock.json lists and also runs
+      # `prisma generate` (the postinstall script).
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Integration tests
+        run: npm run test:integration
+
+      - name: Build
+        run: npm run build
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          AUTH_SECRET: ci-build-placeholder-not-a-real-secret-0123456789
