@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+next-env.d.ts
+
+# Environment files hold secrets and must never be committed.
+# .env.example is the only env file that belongs in git.
+.env
+.env.*
+!.env.example
+
+# Local PostgreSQL data directory (created by `npm run db:start`)
+.data/
+
+# Generated Prisma client (recreated by `npm run db:generate`)
+src/generated/
+
+# Test and tooling output
+coverage/
+*.tsbuildinfo
+
+# Logs and OS/editor noise
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

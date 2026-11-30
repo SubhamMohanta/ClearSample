@@ -1,0 +1,1270 @@
+openapi: 3.1.0
+info:
+  title: ClearSample API
+  version: 0.1.0
+  description: |
+    Backend API of ClearSample, a sample clearance marketplace connecting
+    independent music producers with rights holders.
+
+    **Response envelope.** Every endpoint under `/api/v1` answers with
+    `{ "success": true, "data": ..., "meta": ... }` or
+    `{ "success": false, "error": { "code", "message", "details" } }`.
+
+    **Authentication.** Sessions are cookie based and handled by Auth.js under
+    `/api/auth`. Sign in with `POST /api/auth/callback/credentials`; the
+    browser then sends the session cookie automatically.
+
+    **Money.** All amounts are integers in minor units (paise for INR):
+    `49900` means ₹499.00.
+
+    **Legal notice.** ClearSample records a licensing workflow. It does not
+    give legal advice and does not independently confirm who owns any rights.
+    An approved request or license record is not, by itself, proof of
+    ownership or a legally sufficient agreement.
+servers:
+  - url: http://localhost:3000
+    description: Local development
+tags:
+  - name: Health
+  - name: Auth
+  - name: Users
+  - name: Profiles
+  - name: Catalogue
+  - name: Licensing
+  - name: Disputes
+  - name: Verification
+  - name: Admin
+
+paths:
+  /api/v1/health:
+    get:
+      tags: [Health]
+      summary: Application and database health
+      security: []
+      responses:
+        "200":
+          description: Everything works.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data: { $ref: "#/components/schemas/Health" }
+        "503":
+          description: The database cannot be reached. `error.details` holds the health object.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Failure" }
+
+  /api/auth/csrf:
+    get:
+      tags: [Auth]
+      summary: Get the CSRF token required by the Auth.js POST endpoints
+      security: []
+      responses:
+        "200":
+          description: The token. A matching cookie is set at the same time.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  csrfToken: { type: string }
+
+  /api/auth/callback/credentials:
+    post:
+      tags: [Auth]
+      summary: Sign in with email and password
+      description: |
+        Provided by Auth.js. Limited to 10 attempts per 15 minutes per IP
+        address. The response is always a redirect; on success it also sets
+        the `authjs.session-token` cookie (HttpOnly, SameSite=Lax). A failed
+        login never says whether the email exists.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrfToken, email, password]
+              properties:
+                csrfToken: { type: string }
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "302": { description: Redirect. Check `GET /api/v1/auth/session` for the result. }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/auth/signout:
+    post:
+      tags: [Auth]
+      summary: Sign out
+      description: Provided by Auth.js. Clears the session cookie.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrfToken]
+              properties:
+                csrfToken: { type: string }
+      responses:
+        "302": { description: Redirect after the cookie has been cleared. }
+
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Create a producer or rights-holder account
+      description: |
+        Limited to 10 attempts per 15 minutes per IP address. Admin accounts
+        cannot be created through the API. The new user is not signed in.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterInput" }
+            example:
+              name: Asha Rao
+              email: asha@example.com
+              password: a-long-enough-password
+              role: PRODUCER
+      responses:
+        "201":
+          description: Account created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/auth/session:
+    get:
+      tags: [Auth]
+      summary: The signed-in user, or null
+      security: []
+      responses:
+        "200":
+          description: "`data.user` is null when nobody is signed in."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          user:
+                            oneOf:
+                              - $ref: "#/components/schemas/User"
+                              - type: "null"
+
+  /api/v1/users/me:
+    get:
+      tags: [Users]
+      summary: The caller's own account
+      responses:
+        "200": { $ref: "#/components/responses/UserResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      tags: [Users]
+      summary: Update the caller's own account
+      description: Only `name` can be changed. Any other property is rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+      responses:
+        "200": { $ref: "#/components/responses/UserResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/profiles/me:
+    get:
+      tags: [Profiles]
+      summary: The caller's marketplace profile
+      description: Producers and rights holders. Admins have no profile (404).
+      responses:
+        "200": { $ref: "#/components/responses/ProfileResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Profiles]
+      summary: Update the caller's marketplace profile
+      description: |
+        The accepted fields depend on the caller's role. A rights holder
+        cannot change `verificationStatus`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/ProducerProfileInput"
+                - $ref: "#/components/schemas/RightsHolderProfileInput"
+      responses:
+        "200": { $ref: "#/components/responses/ProfileResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/genres:
+    get:
+      tags: [Catalogue]
+      summary: List genres
+      security: []
+      responses:
+        "200":
+          description: All genres, alphabetically.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Genre" }
+
+  /api/v1/samples:
+    get:
+      tags: [Catalogue]
+      summary: Browse and search samples
+      description: |
+        Public. Visitors and producers only ever see PUBLISHED samples.
+        A rights holder can pass `mine=true` to list their own samples in any
+        status. An admin can filter by any status.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - { name: q, in: query, schema: { type: string }, description: Search in title, description and mood. }
+        - { name: genre, in: query, schema: { type: string }, description: Genre slug, for example `house`. }
+        - { name: minBpm, in: query, schema: { type: integer } }
+        - { name: maxBpm, in: query, schema: { type: integer } }
+        - { name: key, in: query, schema: { type: string }, description: Musical key, for example `F minor`. }
+        - { name: minPrice, in: query, schema: { type: integer }, description: Minor units. }
+        - { name: maxPrice, in: query, schema: { type: integer }, description: Minor units. }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/SampleStatus" } }
+        - { name: mine, in: query, schema: { type: string, enum: ["true", "false"], default: "false" } }
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, oldest, price_asc, price_desc, bpm_asc, bpm_desc, title]
+            default: newest
+      responses:
+        "200":
+          description: A page of samples.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Sample" }
+                      meta: { $ref: "#/components/schemas/PaginationMeta" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Catalogue]
+      summary: Create a sample
+      description: |
+        Rights holders only. The owner is always the caller. Only a VERIFIED
+        rights holder may create a sample as PUBLISHED.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SampleInput" }
+      responses:
+        "201": { $ref: "#/components/responses/SampleResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/samples/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Catalogue]
+      summary: Get one sample
+      description: Public for PUBLISHED samples. Other statuses are visible to the owner and admins only.
+      security: []
+      responses:
+        "200": { $ref: "#/components/responses/SampleResponse" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Catalogue]
+      summary: Update a sample
+      description: The rights holder who owns the sample. Send at least one field.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SampleInput" }
+      responses:
+        "200": { $ref: "#/components/responses/SampleResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Catalogue]
+      summary: Delete a sample
+      description: The rights holder who owns the sample. This is a soft delete.
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          deleted: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/licensing-requests:
+    get:
+      tags: [Licensing]
+      summary: List the caller's licensing requests
+      description: |
+        A producer sees the requests they sent, a rights holder the requests
+        for their samples, an admin all requests.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/LicensingRequestStatus" } }
+      responses:
+        "200":
+          description: A page of requests.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/LicensingRequest" }
+                      meta: { $ref: "#/components/schemas/PaginationMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Licensing]
+      summary: Request a license for a sample
+      description: |
+        Producers only. The sample must be PUBLISHED. A producer can have one
+        open request per sample. The request starts as PENDING and expires
+        after 30 days without progress.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LicensingRequestInput" }
+      responses:
+        "201": { $ref: "#/components/responses/LicensingRequestResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/licensing-requests/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Licensing]
+      summary: Get one licensing request
+      description: The producer, the rights holder of the sample, or an admin. Others receive 404.
+      responses:
+        "200": { $ref: "#/components/responses/LicensingRequestResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/licensing-requests/{id}/status:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Licensing]
+      summary: Move a request to a new status
+      description: |
+        The producer or the rights holder of this request. Allowed moves:
+
+        | From            | To           | Who            |
+        |-----------------|--------------|----------------|
+        | PENDING         | UNDER_REVIEW | rights holder  |
+        | UNDER_REVIEW    | APPROVED     | rights holder  |
+        | OFFER_SENT      | APPROVED     | producer       |
+        | COUNTER_OFFERED | APPROVED     | rights holder  |
+        | any open status | REJECTED     | rights holder  |
+        | any open status | CANCELLED    | producer       |
+
+        `OFFER_SENT` and `COUNTER_OFFERED` are reached only by creating an
+        offer. `EXPIRED` is set by the system. Approval requires a VERIFIED
+        rights holder and creates the license record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, enum: [UNDER_REVIEW, APPROVED, REJECTED, CANCELLED] }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        "200": { $ref: "#/components/responses/LicensingRequestResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/licensing-requests/{id}/offers:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Licensing]
+      summary: Negotiation history of a request
+      description: The participants of the request, or an admin. Oldest first.
+      responses:
+        "200":
+          description: The offers.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Offer" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/licensing-requests/{id}/license-document:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Licensing]
+      summary: Download the license record as a text file
+      description: |
+        The participants of the request, or an admin. Available once the
+        request is APPROVED; 404 before that. The document is generated from
+        the stored license record on every request. It states what the two
+        parties agreed and is not proof of ownership.
+
+        On success this endpoint returns a file, not the JSON envelope.
+      responses:
+        "200":
+          description: The license document.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              description: '`attachment; filename="clearsample-license-<id>.txt"`'
+          content:
+            text/plain:
+              schema: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/disputes:
+    get:
+      tags: [Disputes]
+      summary: List disputes
+      description: |
+        Producers and rights holders see the disputes about licensing requests
+        they take part in, including those raised by the other party. Admins
+        see all disputes; this is the admin review queue.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/DisputeStatus" } }
+      responses:
+        "200":
+          description: A page of disputes.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Dispute" }
+                      meta: { $ref: "#/components/schemas/PaginationMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Disputes]
+      summary: Raise a dispute about a licensing request
+      description: |
+        The producer or the rights holder of the referenced request. Each
+        person can have one open dispute per request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [licensingRequestId, reason]
+              properties:
+                licensingRequestId: { type: string, format: uuid }
+                reason: { type: string, minLength: 20, maxLength: 5000 }
+      responses:
+        "201":
+          description: Dispute created with status OPEN.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data: { $ref: "#/components/schemas/Dispute" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/disputes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Admin]
+      summary: Review, resolve or dismiss a dispute
+      description: |
+        Admins only. `resolutionNotes` is required for RESOLVED and DISMISSED.
+        `revokeLicense: true` is allowed only with RESOLVED and sets the
+        license of the disputed request to REVOKED. A closed dispute cannot be
+        changed. Nothing is ever resolved or revoked automatically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, enum: [UNDER_REVIEW, RESOLVED, DISMISSED] }
+                resolutionNotes: { type: string, maxLength: 5000 }
+                revokeLicense: { type: boolean, default: false }
+      responses:
+        "200":
+          description: The updated dispute.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data: { $ref: "#/components/schemas/Dispute" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/offers:
+    post:
+      tags: [Licensing]
+      summary: Make an offer or a counteroffer
+      description: |
+        The producer or the rights holder of the referenced request.
+        A rights holder's offer moves the request to OFFER_SENT (from
+        UNDER_REVIEW or COUNTER_OFFERED). A producer's offer moves it to
+        COUNTER_OFFERED (from OFFER_SENT). The previous open offer becomes
+        SUPERSEDED.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [licensingRequestId, amountMinor, terms]
+              properties:
+                licensingRequestId: { type: string, format: uuid }
+                amountMinor: { type: integer, minimum: 0 }
+                terms: { type: string, minLength: 10, maxLength: 5000 }
+      responses:
+        "201":
+          description: Offer created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data: { $ref: "#/components/schemas/Offer" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/verification:
+    post:
+      tags: [Verification]
+      summary: Submit ownership evidence for review
+      description: |
+        Rights holders only. One submission can be pending at a time. The
+        profile becomes PENDING; only an admin decision can make it VERIFIED.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [evidenceDescription]
+              properties:
+                evidenceDescription: { type: string, minLength: 20, maxLength: 5000 }
+      responses:
+        "201":
+          description: Submission created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data: { $ref: "#/components/schemas/Verification" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/verification/me:
+    get:
+      tags: [Verification]
+      summary: The caller's verification status and submissions
+      description: Rights holders only.
+      responses:
+        "200":
+          description: Status and history.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
+                          submissions:
+                            type: array
+                            items: { $ref: "#/components/schemas/Verification" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users
+      description: Admins only.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - { name: role, in: query, schema: { $ref: "#/components/schemas/Role" } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/AccountStatus" } }
+        - { name: q, in: query, schema: { type: string }, description: Search in name and email. }
+      responses:
+        "200":
+          description: A page of users.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/User" }
+                      meta: { $ref: "#/components/schemas/PaginationMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/admin/users/{id}/status:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Admin]
+      summary: Suspend or reactivate an account
+      description: Admins only. An admin cannot change their own status. Roles cannot be changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [accountStatus]
+              properties:
+                accountStatus: { $ref: "#/components/schemas/AccountStatus" }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        "200": { $ref: "#/components/responses/UserResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/verifications:
+    get:
+      tags: [Admin]
+      summary: The verification review queue
+      description: Admins only. Oldest submissions first.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - { name: status, in: query, schema: { type: string, enum: [PENDING, APPROVED, REJECTED] } }
+      responses:
+        "200":
+          description: A page of submissions.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminVerification" }
+                      meta: { $ref: "#/components/schemas/PaginationMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/admin/verifications/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Admin]
+      summary: Approve or reject a verification submission
+      description: |
+        Admins only. APPROVED makes the rights holder VERIFIED, REJECTED makes
+        them REJECTED. `reviewNotes` is required for a rejection. A submission
+        can be reviewed once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVED, REJECTED] }
+                reviewNotes: { type: string, maxLength: 2000 }
+      responses:
+        "200":
+          description: The reviewed submission.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data: { $ref: "#/components/schemas/AdminVerification" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: Inspect the audit log
+      description: Admins only. Newest entries first.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - { name: entityType, in: query, schema: { type: string }, description: "For example `LicensingRequest`." }
+        - { name: entityId, in: query, schema: { type: string } }
+        - { name: actorId, in: query, schema: { type: string, format: uuid } }
+        - { name: action, in: query, schema: { type: string }, description: "For example `LICENSE_ISSUED`." }
+      responses:
+        "200":
+          description: A page of audit log entries.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AuditLog" }
+                      meta: { $ref: "#/components/schemas/PaginationMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+security:
+  - sessionCookie: []
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: authjs.session-token
+      description: |
+        Set by Auth.js after a successful sign-in. Over HTTPS the cookie is
+        named `__Secure-authjs.session-token`.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+
+  responses:
+    ValidationError:
+      description: The request data is invalid. `error.details` lists the fields.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Failure" }
+          example:
+            success: false
+            error:
+              code: VALIDATION_ERROR
+              message: The request data is invalid.
+              details:
+                - { field: email, message: Invalid email address }
+    Unauthorized:
+      description: Not signed in.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Failure" }
+          example:
+            success: false
+            error: { code: UNAUTHORIZED, message: Authentication is required. }
+    Forbidden:
+      description: Signed in, but not allowed (wrong role, not the owner, or suspended).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Failure" }
+          example:
+            success: false
+            error: { code: FORBIDDEN, message: You do not have permission to perform this action. }
+    NotFound:
+      description: The resource does not exist, or the caller is not allowed to know that it exists.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Failure" }
+    Conflict:
+      description: The request conflicts with existing data or with the current state.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Failure" }
+          example:
+            success: false
+            error:
+              code: CONFLICT
+              message: A licensing request that is PENDING cannot be changed to APPROVED.
+    UnsupportedMediaType:
+      description: The body was not sent as `application/json`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Failure" }
+    RateLimited:
+      description: Too many requests. `error.details.retryAfterSeconds` says how long to wait.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Failure" }
+    UserResponse:
+      description: A user.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Success"
+              - properties:
+                  data: { $ref: "#/components/schemas/User" }
+    ProfileResponse:
+      description: A producer or rights-holder profile.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Success"
+              - properties:
+                  data: { $ref: "#/components/schemas/Profile" }
+    SampleResponse:
+      description: A sample.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Success"
+              - properties:
+                  data: { $ref: "#/components/schemas/Sample" }
+    LicensingRequestResponse:
+      description: A licensing request.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Success"
+              - properties:
+                  data: { $ref: "#/components/schemas/LicensingRequest" }
+
+  schemas:
+    Success:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: {}
+        meta: { type: object }
+    Failure:
+      type: object
+      required: [success, error]
+      properties:
+        success: { type: boolean, const: false }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - VALIDATION_ERROR
+                - UNAUTHORIZED
+                - FORBIDDEN
+                - NOT_FOUND
+                - CONFLICT
+                - PAYLOAD_TOO_LARGE
+                - UNSUPPORTED_MEDIA_TYPE
+                - RATE_LIMITED
+                - SERVICE_UNAVAILABLE
+                - INTERNAL_ERROR
+            message: { type: string }
+            details: {}
+    PaginationMeta:
+      type: object
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+    Health:
+      type: object
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        timestamp: { type: string, format: date-time }
+        uptimeSeconds: { type: integer }
+        checks:
+          type: object
+          properties:
+            database:
+              type: object
+              properties:
+                status: { type: string, enum: [up, down] }
+                latencyMs: { type: integer }
+
+    Role: { type: string, enum: [PRODUCER, RIGHTS_HOLDER, ADMIN] }
+    AccountStatus: { type: string, enum: [ACTIVE, SUSPENDED] }
+    VerificationStatus: { type: string, enum: [UNVERIFIED, PENDING, VERIFIED, REJECTED] }
+    SampleStatus: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
+    RightsType: { type: string, enum: [MASTER, PUBLISHING, MASTER_AND_PUBLISHING] }
+    LicenseType: { type: string, enum: [NON_EXCLUSIVE, EXCLUSIVE] }
+    LicensingRequestStatus:
+      type: string
+      enum: [PENDING, UNDER_REVIEW, OFFER_SENT, COUNTER_OFFERED, APPROVED, REJECTED, CANCELLED, EXPIRED]
+    OfferStatus: { type: string, enum: [PENDING, ACCEPTED, REJECTED, SUPERSEDED] }
+    DisputeStatus: { type: string, enum: [OPEN, UNDER_REVIEW, RESOLVED, DISMISSED] }
+    Dispute:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        reason: { type: string }
+        status: { $ref: "#/components/schemas/DisputeStatus" }
+        resolutionNotes: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        resolvedAt: { type: [string, "null"], format: date-time }
+        raisedBy:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            role: { $ref: "#/components/schemas/Role" }
+        resolvedBy:
+          type: [object, "null"]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+        licensingRequest:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            status: { $ref: "#/components/schemas/LicensingRequestStatus" }
+            sample:
+              type: object
+              properties:
+                id: { type: string, format: uuid }
+                title: { type: string }
+            license:
+              type: [object, "null"]
+              properties:
+                id: { type: string, format: uuid }
+                status: { type: string, enum: [ACTIVE, REVOKED] }
+
+    RegisterInput:
+      type: object
+      additionalProperties: false
+      required: [name, email, password, role]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 10, description: At most 72 bytes. }
+        role: { type: string, enum: [PRODUCER, RIGHTS_HOLDER] }
+    User:
+      type: object
+      description: The password hash is never part of any response.
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { $ref: "#/components/schemas/Role" }
+        accountStatus: { $ref: "#/components/schemas/AccountStatus" }
+        emailVerifiedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+    Genre:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+    Profile:
+      type: object
+      properties:
+        type: { type: string, enum: [PRODUCER, RIGHTS_HOLDER] }
+        profile:
+          type: object
+          description: |
+            PRODUCER: id, displayName, biography, preferredGenres[].
+            RIGHTS_HOLDER: id, organizationName, biography, verificationStatus.
+    ProducerProfileInput:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName: { type: string, minLength: 2, maxLength: 100 }
+        biography: { type: [string, "null"], maxLength: 2000 }
+        preferredGenreIds:
+          type: array
+          maxItems: 10
+          items: { type: string, format: uuid }
+    RightsHolderProfileInput:
+      type: object
+      additionalProperties: false
+      properties:
+        organizationName: { type: string, minLength: 2, maxLength: 150 }
+        biography: { type: [string, "null"], maxLength: 2000 }
+    SampleInput:
+      type: object
+      additionalProperties: false
+      description: All fields except bpm, musicalKey, mood, currency and status are required when creating.
+      properties:
+        title: { type: string, minLength: 2, maxLength: 150 }
+        description: { type: string, maxLength: 5000 }
+        genreId: { type: string, format: uuid }
+        bpm: { type: [integer, "null"], minimum: 20, maximum: 300 }
+        musicalKey: { type: [string, "null"], maxLength: 20 }
+        mood: { type: [string, "null"], maxLength: 50 }
+        rightsType: { $ref: "#/components/schemas/RightsType" }
+        priceMinor: { type: integer, minimum: 0 }
+        currency: { type: string, pattern: "^[A-Z]{3}$", default: INR }
+        licensingConditions: { type: string, maxLength: 5000 }
+        status: { $ref: "#/components/schemas/SampleStatus" }
+    Sample:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        bpm: { type: [integer, "null"] }
+        musicalKey: { type: [string, "null"] }
+        mood: { type: [string, "null"] }
+        rightsType: { $ref: "#/components/schemas/RightsType" }
+        previewFileReference: { type: [string, "null"] }
+        durationSeconds: { type: [integer, "null"] }
+        priceMinor: { type: integer }
+        currency: { type: string }
+        licensingConditions: { type: string }
+        status: { $ref: "#/components/schemas/SampleStatus" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        genre: { $ref: "#/components/schemas/Genre" }
+        rightsHolder:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            organizationName: { type: string }
+            verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
+        audioFileReference:
+          type: [string, "null"]
+          description: Owner and admins only.
+    LicensingRequestInput:
+      type: object
+      additionalProperties: false
+      required: [sampleId, intendedUsage, projectDescription, requestedLicenseType, proposedPriceMinor]
+      properties:
+        sampleId: { type: string, format: uuid }
+        intendedUsage: { type: string, minLength: 10, maxLength: 2000 }
+        projectDescription: { type: string, minLength: 10, maxLength: 5000 }
+        requestedLicenseType: { $ref: "#/components/schemas/LicenseType" }
+        proposedPriceMinor: { type: integer, minimum: 0 }
+    LicensingRequest:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        intendedUsage: { type: string }
+        projectDescription: { type: string }
+        requestedLicenseType: { $ref: "#/components/schemas/LicenseType" }
+        proposedPriceMinor: { type: integer }
+        currency: { type: string }
+        status: { $ref: "#/components/schemas/LicensingRequestStatus" }
+        expiresAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        producer:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            displayName: { type: string }
+        sample:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            title: { type: string }
+            priceMinor: { type: integer }
+            currency: { type: string }
+            rightsHolder:
+              type: object
+              properties:
+                id: { type: string, format: uuid }
+                organizationName: { type: string }
+                verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
+        license:
+          oneOf:
+            - $ref: "#/components/schemas/License"
+            - type: "null"
+        legalNotice:
+          type: string
+          description: Present on single-request responses, not in lists.
+    License:
+      type: object
+      description: Created when a request is approved. Price and terms are a snapshot of what was agreed.
+      properties:
+        id: { type: string, format: uuid }
+        agreedPriceMinor: { type: integer }
+        currency: { type: string }
+        licenseType: { $ref: "#/components/schemas/LicenseType" }
+        licenseTerms: { type: string }
+        status: { type: string, enum: [ACTIVE, REVOKED] }
+        documentReference: { type: [string, "null"] }
+        issuedAt: { type: string, format: date-time }
+    Offer:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        amountMinor: { type: integer }
+        terms: { type: string }
+        status: { $ref: "#/components/schemas/OfferStatus" }
+        createdAt: { type: string, format: date-time }
+        respondedAt: { type: [string, "null"], format: date-time }
+        createdBy:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            role: { $ref: "#/components/schemas/Role" }
+    Verification:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        evidenceDescription: { type: string }
+        evidenceFileReference: { type: [string, "null"] }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED] }
+        reviewNotes: { type: [string, "null"] }
+        submittedAt: { type: string, format: date-time }
+        reviewedAt: { type: [string, "null"], format: date-time }
+    AdminVerification:
+      allOf:
+        - $ref: "#/components/schemas/Verification"
+        - type: object
+          properties:
+            rightsHolder:
+              type: object
+              properties:
+                id: { type: string, format: uuid }
+                organizationName: { type: string }
+                verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
+                user:
+                  type: object
+                  properties:
+                    id: { type: string, format: uuid }
+                    name: { type: string }
+                    email: { type: string, format: email }
+            reviewedBy:
+              type: [object, "null"]
+              properties:
+                id: { type: string, format: uuid }
+                name: { type: string }
+    AuditLog:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        action: { type: string }
+        entityType: { type: string }
+        entityId: { type: string }
+        metadata: { type: [object, "null"] }
+        createdAt: { type: string, format: date-time }
+        actor:
+          type: [object, "null"]
+          description: Null for actions taken by the system.
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            role: { $ref: "#/components/schemas/Role" }
