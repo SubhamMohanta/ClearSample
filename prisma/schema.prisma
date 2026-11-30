@@ -1,0 +1,367 @@
+// ClearSample database schema.
+//
+// The connection URL is not written here: it comes from DATABASE_URL through
+// prisma.config.ts (for the CLI) and src/lib/prisma.ts (for the application).
+//
+// Conventions used throughout:
+//   - Primary keys are UUIDs. They cannot be guessed or counted, unlike 1, 2, 3.
+//   - Money is stored as an integer number of minor units (paise for INR), never
+//     as a decimal number, because floating point cannot represent 0.1 exactly.
+//   - Table and column names are snake_case in PostgreSQL (@@map / @map) and
+//     camelCase in TypeScript.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum Role {
+  PRODUCER
+  RIGHTS_HOLDER
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+/// Verification state shown on a rights holder's profile.
+enum VerificationStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+/// State of one verification submission reviewed by an admin.
+enum VerificationReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum SampleStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+/// Which rights the rights holder claims to control for a sample.
+/// The master (the recording) and the publishing (the composition) can
+/// belong to different parties, so the claim is recorded explicitly.
+enum RightsType {
+  MASTER
+  PUBLISHING
+  MASTER_AND_PUBLISHING
+}
+
+enum LicenseType {
+  NON_EXCLUSIVE
+  EXCLUSIVE
+}
+
+enum LicensingRequestStatus {
+  PENDING
+  UNDER_REVIEW
+  OFFER_SENT
+  COUNTER_OFFERED
+  APPROVED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  SUPERSEDED
+}
+
+enum LicenseStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+// ───────────────────────────── Accounts ─────────────────────────────
+
+model User {
+  id              String        @id @default(uuid()) @db.Uuid
+  name            String        @db.VarChar(100)
+  /// Always stored lower-case, so the unique constraint is case-insensitive.
+  email           String        @unique @db.VarChar(254)
+  passwordHash    String        @map("password_hash")
+  role            Role
+  accountStatus   AccountStatus @default(ACTIVE) @map("account_status")
+  emailVerifiedAt DateTime?     @map("email_verified_at")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  producerProfile       ProducerProfile?
+  rightsHolderProfile   RightsHolderProfile?
+  offers                Offer[]
+  reviewedVerifications RightsVerification[]
+  auditLogs             AuditLog[]
+  disputesRaised        Dispute[]            @relation("DisputeRaisedBy")
+  disputesResolved      Dispute[]            @relation("DisputeResolvedBy")
+
+  @@index([role])
+  @@index([accountStatus])
+  @@map("users")
+}
+
+/// One-to-one with User: the unique userId guarantees at most one profile.
+model ProducerProfile {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @map("user_id") @db.Uuid
+  displayName String   @map("display_name") @db.VarChar(100)
+  biography   String?  @db.VarChar(2000)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Many-to-many: Prisma creates the join table for us.
+  preferredGenres   Genre[]
+  licensingRequests LicensingRequest[]
+  licenses          License[]
+
+  @@map("producer_profiles")
+}
+
+model RightsHolderProfile {
+  id                 String             @id @default(uuid()) @db.Uuid
+  userId             String             @unique @map("user_id") @db.Uuid
+  organizationName   String             @map("organization_name") @db.VarChar(150)
+  biography          String?            @db.VarChar(2000)
+  /// Changed only by an admin decision on a RightsVerification.
+  verificationStatus VerificationStatus @default(UNVERIFIED) @map("verification_status")
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  user          User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  verifications RightsVerification[]
+  samples       Sample[]
+  licenses      License[]
+
+  @@index([verificationStatus])
+  @@map("rights_holder_profiles")
+}
+
+/// One submission of ownership evidence. A rights holder can have several
+/// over time (for example after a rejection), so history is never lost.
+model RightsVerification {
+  id                    String                   @id @default(uuid()) @db.Uuid
+  rightsHolderId        String                   @map("rights_holder_id") @db.Uuid
+  evidenceDescription   String                   @map("evidence_description") @db.VarChar(5000)
+  /// A pointer to a stored file, never the file itself.
+  evidenceFileReference String?                  @map("evidence_file_reference") @db.VarChar(500)
+  status                VerificationReviewStatus @default(PENDING)
+  reviewedById          String?                  @map("reviewed_by_id") @db.Uuid
+  reviewNotes           String?                  @map("review_notes") @db.VarChar(2000)
+  submittedAt           DateTime                 @default(now()) @map("submitted_at")
+  reviewedAt            DateTime?                @map("reviewed_at")
+
+  rightsHolder RightsHolderProfile @relation(fields: [rightsHolderId], references: [id], onDelete: Cascade)
+  reviewedBy   User?               @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([rightsHolderId])
+  @@index([status, submittedAt])
+  @@map("rights_verifications")
+}
+
+// ───────────────────────────── Catalogue ─────────────────────────────
+
+/// A lookup table instead of free text, so "Hip-Hop", "hip hop" and "HipHop"
+/// cannot become three different genres.
+model Genre {
+  id   String @id @default(uuid()) @db.Uuid
+  name String @unique @db.VarChar(50)
+  slug String @unique @db.VarChar(50)
+
+  samples   Sample[]
+  producers ProducerProfile[]
+
+  @@map("genres")
+}
+
+model Sample {
+  id                  String       @id @default(uuid()) @db.Uuid
+  rightsHolderId      String       @map("rights_holder_id") @db.Uuid
+  genreId             String       @map("genre_id") @db.Uuid
+  title               String       @db.VarChar(150)
+  description         String       @db.VarChar(5000)
+  bpm                 Int?
+  musicalKey          String?      @map("musical_key") @db.VarChar(20)
+  mood                String?      @db.VarChar(50)
+  rightsType          RightsType   @map("rights_type")
+  /// Pointers to files in storage. Audio is never stored in the database.
+  audioFileReference   String?     @map("audio_file_reference") @db.VarChar(500)
+  previewFileReference String?     @map("preview_file_reference") @db.VarChar(500)
+  /// File metadata, filled in when uploads are implemented.
+  durationSeconds     Int?         @map("duration_seconds")
+  fileSizeBytes       Int?         @map("file_size_bytes")
+  audioMimeType       String?      @map("audio_mime_type") @db.VarChar(100)
+  priceMinor          Int          @map("price_minor")
+  currency            String       @default("INR") @db.Char(3)
+  licensingConditions String       @map("licensing_conditions") @db.VarChar(5000)
+  status              SampleStatus @default(DRAFT)
+  /// Soft delete: the row stays so that existing requests and licenses
+  /// still point at something, but it disappears from the catalogue.
+  deletedAt           DateTime?    @map("deleted_at")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+
+  rightsHolder      RightsHolderProfile @relation(fields: [rightsHolderId], references: [id], onDelete: Restrict)
+  genre             Genre               @relation(fields: [genreId], references: [id], onDelete: Restrict)
+  licensingRequests LicensingRequest[]
+  licenses          License[]
+
+  @@index([rightsHolderId])
+  @@index([status, createdAt])
+  @@index([genreId])
+  @@index([bpm])
+  @@index([priceMinor])
+  @@map("samples")
+}
+
+// ───────────────────────────── Licensing ─────────────────────────────
+
+/// Connects a producer to a sample. This is the "join table" of the
+/// many-to-many relationship between producers and samples, and it carries
+/// the data of the negotiation.
+model LicensingRequest {
+  id                   String                 @id @default(uuid()) @db.Uuid
+  producerId           String                 @map("producer_id") @db.Uuid
+  sampleId             String                 @map("sample_id") @db.Uuid
+  intendedUsage        String                 @map("intended_usage") @db.VarChar(2000)
+  projectDescription   String                 @map("project_description") @db.VarChar(5000)
+  requestedLicenseType LicenseType            @map("requested_license_type")
+  proposedPriceMinor   Int                    @map("proposed_price_minor")
+  currency             String                 @db.Char(3)
+  status               LicensingRequestStatus @default(PENDING)
+  /// After this moment an unanswered request expires. Silence is never consent.
+  expiresAt            DateTime               @map("expires_at")
+  createdAt            DateTime               @default(now()) @map("created_at")
+  updatedAt            DateTime               @updatedAt @map("updated_at")
+
+  producer ProducerProfile @relation(fields: [producerId], references: [id], onDelete: Restrict)
+  sample   Sample          @relation(fields: [sampleId], references: [id], onDelete: Restrict)
+  offers   Offer[]
+  license  License?
+  disputes Dispute[]
+
+  @@index([producerId, createdAt])
+  @@index([sampleId])
+  @@index([status])
+  @@map("licensing_requests")
+}
+
+/// One step of a negotiation. Offers are never edited: a new offer supersedes
+/// the previous one, which keeps the full history.
+model Offer {
+  id                 String      @id @default(uuid()) @db.Uuid
+  licensingRequestId String      @map("licensing_request_id") @db.Uuid
+  createdById        String      @map("created_by_id") @db.Uuid
+  amountMinor        Int         @map("amount_minor")
+  terms              String      @db.VarChar(5000)
+  status             OfferStatus @default(PENDING)
+  createdAt          DateTime    @default(now()) @map("created_at")
+  respondedAt        DateTime?   @map("responded_at")
+
+  licensingRequest LicensingRequest @relation(fields: [licensingRequestId], references: [id], onDelete: Cascade)
+  createdBy        User             @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([licensingRequestId, createdAt])
+  @@map("offers")
+}
+
+/// The record of an approved request. The price and terms are copied in
+/// (a "snapshot") so that later edits to the sample cannot change what was
+/// agreed. The unique licensingRequestId makes it one-to-one with the request.
+model License {
+  id                 String        @id @default(uuid()) @db.Uuid
+  licensingRequestId String        @unique @map("licensing_request_id") @db.Uuid
+  sampleId           String        @map("sample_id") @db.Uuid
+  producerId         String        @map("producer_id") @db.Uuid
+  rightsHolderId     String        @map("rights_holder_id") @db.Uuid
+  agreedPriceMinor   Int           @map("agreed_price_minor")
+  currency           String        @db.Char(3)
+  licenseType        LicenseType   @map("license_type")
+  licenseTerms       String        @map("license_terms") @db.VarChar(10000)
+  status             LicenseStatus @default(ACTIVE)
+  documentReference  String?       @map("document_reference") @db.VarChar(500)
+  issuedAt           DateTime      @default(now()) @map("issued_at")
+
+  licensingRequest LicensingRequest    @relation(fields: [licensingRequestId], references: [id], onDelete: Restrict)
+  sample           Sample              @relation(fields: [sampleId], references: [id], onDelete: Restrict)
+  producer         ProducerProfile     @relation(fields: [producerId], references: [id], onDelete: Restrict)
+  rightsHolder     RightsHolderProfile @relation(fields: [rightsHolderId], references: [id], onDelete: Restrict)
+
+  @@index([producerId])
+  @@index([rightsHolderId])
+  @@index([sampleId])
+  @@map("licenses")
+}
+
+// ───────────────────────────── Disputes ─────────────────────────────
+
+/// A complaint about a licensing request, raised by one of its two
+/// participants and decided by an admin. Like verification, the outcome is
+/// always a human decision tied to the admin who made it.
+model Dispute {
+  id                 String        @id @default(uuid()) @db.Uuid
+  licensingRequestId String        @map("licensing_request_id") @db.Uuid
+  raisedById         String        @map("raised_by_id") @db.Uuid
+  reason             String        @db.VarChar(5000)
+  status             DisputeStatus @default(OPEN)
+  resolutionNotes    String?       @map("resolution_notes") @db.VarChar(5000)
+  resolvedById       String?       @map("resolved_by_id") @db.Uuid
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+  resolvedAt         DateTime?     @map("resolved_at")
+
+  licensingRequest LicensingRequest @relation(fields: [licensingRequestId], references: [id], onDelete: Restrict)
+  raisedBy         User             @relation("DisputeRaisedBy", fields: [raisedById], references: [id], onDelete: Restrict)
+  resolvedBy       User?            @relation("DisputeResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([licensingRequestId])
+  @@index([raisedById])
+  @@map("disputes")
+}
+
+// ───────────────────────────── Audit ─────────────────────────────
+
+/// Append-only record of important actions. Rows are never updated or deleted
+/// by the application. entityType + entityId point at "the thing acted upon"
+/// without a foreign key, so a log entry survives even if that thing is removed.
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String   @db.VarChar(100)
+  entityType String   @map("entity_type") @db.VarChar(50)
+  entityId   String   @map("entity_id") @db.VarChar(64)
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
