@@ -24,21 +24,30 @@
     "test:all": "npm run test && npm run test:integration"
   },
   "dependencies": {
+    "@heroui/react": "^3.2.8",
+    "@heroui/styles": "^3.2.8",
+    "@hookform/resolvers": "^7.0.10",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "@tanstack/react-query": "^5.108.4",
     "bcrypt": "^6.0.0",
+    "lucide-react": "^1.84.0",
     "next": "^16.4.6",
     "next-auth": "^5.0.0-beta.32",
+    "next-themes": "^0.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-hook-form": "^7.92.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/bcrypt": "^6.0.0",
     "@types/node": "^24.19.4",
     "@types/react": "^19.3.3",
     "embedded-postgres": "^18.7.0-beta.19",
     "prisma": "^7.10.1",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

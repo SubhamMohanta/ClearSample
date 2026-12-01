@@ -1,0 +1,260 @@
+/*
+ * Global styles.
+ *
+ * Order matters: Tailwind first, then HeroUI (which builds on Tailwind's theme).
+ *
+ * HeroUI v3 is themed with CSS variables. Its defaults live in `@layer base`,
+ * so the plain (unlayered) rules below override them without forking any of
+ * HeroUI's CSS. Every component, and every Tailwind utility such as
+ * `bg-surface` or `text-muted`, reads these variables.
+ *
+ * Visual language: neo-brutalist.
+ *   - A framed grid of cells split by thick ink rules, square corners, heavy
+ *     condensed uppercase headlines, hard offset shadows, and two signal
+ *     colours (yellow, red) used sparingly.
+ *   - Illustrations use the same recipe: flat colour, ink outlines, hard shadows.
+ *   - Few words, lots of space. ClearSample is a tool, not a showcase.
+ *
+ * The theme class (`.dark` / `.light`) and `data-theme` attribute on <html>
+ * are managed by next-themes (see src/providers/app-providers.tsx).
+ */
+@import "tailwindcss";
+@import "@heroui/styles";
+
+/* ───────────────────────── Fonts & colour utilities ───────────────────────── */
+
+/*
+ * next/font exposes the self-hosted fonts as CSS variables on <html>.
+ *   - font-display (Anton): heavy condensed headlines, always uppercase.
+ *   - font-sans (Inter): interface text.
+ *   - font-mono (JetBrains Mono): musical and transactional data (BPM, key,
+ *     prices, IDs, timestamps) and status tags.
+ */
+@theme inline {
+  --font-display: var(--font-anton), "Arial Narrow", Impact, sans-serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, "SFMono-Regular", monospace;
+
+  --color-ink: var(--ink);
+  --color-signal-yellow: var(--signal-yellow);
+  --color-signal-red: var(--signal-red);
+  /* Text on yellow or red cells: always near-black, in both themes. */
+  --color-on-signal: var(--on-signal);
+}
+
+/* ───────────────────────── Light theme (default) ───────────────────────── */
+
+:root,
+.light,
+[data-theme="light"] {
+  /* Square corners everywhere; HeroUI derives its whole radius scale from this. */
+  --radius: 0px;
+  --field-radius: 0px;
+
+  --ink: #0a0a0a;
+  --signal-yellow: #ffd500;
+  --signal-red: #ff4a2b;
+  --on-signal: #0a0a0a;
+
+  /* Page canvas around the framed grid, and the cells themselves. */
+  --background: #ecebe6;
+  --foreground: var(--ink);
+  --surface: #ffffff;
+  --surface-secondary: #f6f5f1;
+  --surface-tertiary: #eeede8;
+  --overlay: #ffffff;
+  --muted: #5c5b57;
+
+  --default: #eeede8;
+  --default-foreground: var(--ink);
+  --field-background: #ffffff;
+  --field-border: var(--ink);
+  --field-border-width: 2px;
+
+  --border: var(--ink);
+  --separator: var(--ink);
+  --backdrop: rgb(10 10 10 / 0.45);
+
+  /* The "accent" is ink: primary buttons are black with white labels. */
+  --accent: var(--ink);
+  --accent-foreground: #ffffff;
+  --accent-soft-foreground: var(--ink);
+  --focus: var(--ink);
+  --link: var(--ink);
+
+  --success: #1e9e57;
+  --success-foreground: #ffffff;
+  --success-soft-foreground: #12723c;
+  --warning: #f5a400;
+  --warning-foreground: var(--ink);
+  --warning-soft-foreground: #7a4d00;
+  --danger: #e5341a;
+  --danger-foreground: #ffffff;
+  --danger-soft-foreground: #b32410;
+
+  /* Neo-brutalist depth: no blur, just a hard offset in ink. */
+  --rule: 2px;
+  --shadow-hard: 4px 4px 0 0 var(--ink);
+  --shadow-hard-sm: 3px 3px 0 0 var(--ink);
+  --surface-shadow: none;
+  --overlay-shadow: var(--shadow-hard);
+  --field-shadow: none;
+}
+
+/* ───────────────────────── Dark theme ───────────────────────── */
+
+.dark,
+[data-theme="dark"] {
+  --ink: #f2f1ec;
+
+  --background: #000000;
+  --foreground: var(--ink);
+  --surface: #0e0e0e;
+  --surface-foreground: var(--foreground);
+  --surface-secondary: #161616;
+  --surface-secondary-foreground: var(--foreground);
+  --surface-tertiary: #1e1e1e;
+  --surface-tertiary-foreground: var(--foreground);
+  --overlay: #121212;
+  --overlay-foreground: var(--foreground);
+  --muted: #a5a49e;
+
+  --default: #1e1e1e;
+  --default-foreground: var(--foreground);
+  --field-background: #0e0e0e;
+
+  --accent: var(--ink);
+  --accent-foreground: #0a0a0a;
+
+  --success: #34c46f;
+  --success-foreground: #0a0a0a;
+  --success-soft-foreground: #5be08e;
+  --warning: #ffb020;
+  --warning-foreground: #0a0a0a;
+  --warning-soft-foreground: #ffc85c;
+  --danger: #ff5a3d;
+  --danger-foreground: #0a0a0a;
+  --danger-soft-foreground: #ff8a73;
+
+  --backdrop: rgb(0 0 0 / 0.6);
+}
+
+/* ───────────────────────── Base ───────────────────────── */
+
+@layer base {
+  html {
+    background-color: var(--background);
+    /* Leave room for the sticky header when jumping to #anchors. */
+    scroll-padding-top: 5rem;
+  }
+
+  ::selection {
+    background-color: var(--signal-yellow);
+    color: var(--on-signal);
+  }
+}
+
+/* ───────────────────────── HeroUI kit, neo-brutalist ───────────────────────── */
+
+/*
+ * In the components layer, after HeroUI's own, so these win at equal
+ * specificity while a Tailwind utility on an element still wins over them.
+ */
+@layer components {
+  /* Buttons: square, uppercase, outlined in ink with a hard shadow. */
+  .button {
+    border-radius: 0;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-weight: 600;
+  }
+
+  .button--primary,
+  .button--secondary,
+  .button--tertiary,
+  .button--outline,
+  .button--danger,
+  .button--danger-soft {
+    border: var(--rule) solid var(--ink);
+    box-shadow: var(--shadow-hard-sm);
+  }
+
+  .button--secondary {
+    --button-bg: var(--surface);
+    --button-bg-hover: var(--default);
+    --button-fg: var(--ink);
+  }
+
+  /* Pressing pushes the button into its shadow instead of shrinking it. */
+  .button--primary:active,
+  .button--primary[data-pressed="true"],
+  .button--secondary:active,
+  .button--secondary[data-pressed="true"],
+  .button--tertiary:active,
+  .button--tertiary[data-pressed="true"],
+  .button--outline:active,
+  .button--outline[data-pressed="true"],
+  .button--danger:active,
+  .button--danger[data-pressed="true"],
+  .button--danger-soft:active,
+  .button--danger-soft[data-pressed="true"] {
+    transform: translate(3px, 3px);
+    box-shadow: none;
+  }
+
+  .card:not(.card--transparent),
+  .alert {
+    border: var(--rule) solid var(--ink);
+  }
+
+  /* Floating layers get the hard shadow. */
+  .popover,
+  .dropdown__popover,
+  .tooltip,
+  .toast,
+  .drawer__dialog,
+  .sheet__dialog,
+  .modal__dialog,
+  .alert-dialog__dialog {
+    border: var(--rule) solid var(--ink);
+    border-radius: 0;
+    box-shadow: var(--shadow-hard);
+  }
+
+  /* Status chips read as stamped tags: square, monospace, uppercase. */
+  .chip {
+    border-radius: 0;
+    border: 1px solid currentColor;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+}
+
+/* ───────────────────────── Utilities ───────────────────────── */
+
+/* Heavy condensed headline. */
+@utility text-display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  /* Anton's caps fill the em box; below ~0.92 stacked lines touch. */
+  line-height: 0.94;
+  text-transform: uppercase;
+}
+
+/* Small uppercase label used for navigation, cells and captions. */
+@utility caps {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* Musical and transactional data: monospace with aligned digits. */
+@utility font-data {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
