@@ -1,11 +1,13 @@
 "use client";
 
 import { Button, Drawer } from "@heroui/react";
-import { ArrowUpRight, Menu } from "lucide-react";
+import { ArrowUpRight, LogOut, Menu } from "lucide-react";
 import NextLink from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { LANDING_SECTIONS, ROUTES } from "@/lib/routes";
+import { useCurrentUser } from "@/hooks/use-current-user";
+import { useSignOut } from "@/hooks/use-sign-out";
+import { DASHBOARD_BY_ROLE, LANDING_SECTIONS, ROUTES } from "@/lib/routes";
 import { Logo } from "./logo";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -22,21 +24,41 @@ const CELL_LINK =
   "hover:bg-ink hover:text-surface focus-visible:bg-ink focus-visible:text-surface " +
   "aria-[current=page]:bg-ink aria-[current=page]:text-surface";
 
+const YELLOW_CELL =
+  "flex items-center gap-2 border-ink bg-signal-yellow px-5 caps text-on-signal outline-none " +
+  "transition-colors hover:bg-ink hover:text-surface focus-visible:bg-ink focus-visible:text-surface";
+
+const DRAWER_ROW_BASE =
+  "flex w-full items-center justify-between border-b-2 border-ink px-5 py-4 text-display text-3xl";
+
+const DRAWER_ROW =
+  `${DRAWER_ROW_BASE} text-foreground transition-colors hover:bg-ink hover:text-surface ` +
+  "aria-[current=page]:bg-ink aria-[current=page]:text-surface";
+
+const DRAWER_ROW_YELLOW = `${DRAWER_ROW_BASE} bg-signal-yellow text-on-signal`;
+
 /**
  * Public site header: one row of cells split by ink rules.
  *
- * Desktop: logo, tagline, links, theme toggle, Log in, and a yellow
- * Get started cell. Phones (< md): logo, theme toggle and a menu button that
- * opens a HeroUI Drawer with the same links.
+ * Signed out: Log in and a yellow Get started cell.
+ * Signed in:  a yellow Dashboard cell (the user's own workspace) and Sign out.
  *
- * The signed-in user menu replaces the auth cells in Phase 2.
+ * Who is signed in comes from /api/v1/auth/session in the browser, so public
+ * pages stay static. Until that answer arrives the account cells are left
+ * blank rather than guessing. Phones (< md) get the same links in a Drawer.
  */
 export function SiteHeader() {
   const pathname = usePathname();
   const [isMenuOpen, setMenuOpen] = useState(false);
   const closeMenu = () => setMenuOpen(false);
 
+  const session = useCurrentUser();
+  const user = session.data ?? null;
+  const isSessionKnown = !session.isPending;
+  const { signOut, isSigningOut } = useSignOut();
+
   const isActive = (href: string) => !href.includes("#") && pathname.startsWith(href);
+  const dashboardHref = user ? DASHBOARD_BY_ROLE[user.role] : null;
 
   return (
     <header className="sticky top-0 z-40 border-b-2 border-ink bg-surface">
@@ -78,20 +100,41 @@ export function SiteHeader() {
           <div className="flex items-center border-s-2 border-ink px-2">
             <ThemeToggle />
           </div>
-          <NextLink
-            href={ROUTES.login}
-            aria-current={isActive(ROUTES.login) ? "page" : undefined}
-            className={`${CELL_LINK} hidden border-s-2 md:flex`}
-          >
-            Log in
-          </NextLink>
-          <NextLink
-            href={ROUTES.register}
-            className="hidden items-center gap-2 border-s-2 border-ink bg-signal-yellow px-5 caps text-on-signal outline-none transition-colors hover:bg-ink hover:text-surface focus-visible:bg-ink focus-visible:text-surface md:flex"
-          >
-            Get started
-            <ArrowUpRight aria-hidden="true" className="size-4" />
-          </NextLink>
+
+          {!isSessionKnown ? (
+            <div aria-hidden="true" className="hidden w-56 border-s-2 border-ink md:block" />
+          ) : user && dashboardHref ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                disabled={isSigningOut}
+                className={`${CELL_LINK} hidden gap-2 border-s-2 disabled:opacity-60 md:flex`}
+              >
+                <LogOut aria-hidden="true" className="size-4" />
+                {isSigningOut ? "Signing out…" : "Sign out"}
+              </button>
+              <NextLink href={dashboardHref} className={`${YELLOW_CELL} hidden border-s-2 md:flex`}>
+                Dashboard
+                <ArrowUpRight aria-hidden="true" className="size-4" />
+              </NextLink>
+            </>
+          ) : (
+            <>
+              <NextLink
+                href={ROUTES.login}
+                aria-current={isActive(ROUTES.login) ? "page" : undefined}
+                className={`${CELL_LINK} hidden border-s-2 md:flex`}
+              >
+                Log in
+              </NextLink>
+              <NextLink href={ROUTES.register} className={`${YELLOW_CELL} hidden border-s-2 md:flex`}>
+                Get started
+                <ArrowUpRight aria-hidden="true" className="size-4" />
+              </NextLink>
+            </>
+          )}
+
           <div className="flex items-center border-s-2 border-ink px-2 md:hidden">
             <Button
               isIconOnly
@@ -118,29 +161,72 @@ export function SiteHeader() {
             <Drawer.Body className="p-0">
               <nav aria-label="Mobile">
                 <ul>
-                  {[...NAV_ITEMS, { label: "Log in", href: ROUTES.login }].map((item) => (
+                  {NAV_ITEMS.map((item) => (
                     <li key={item.href}>
                       <NextLink
                         href={item.href}
                         onClick={closeMenu}
                         aria-current={isActive(item.href) ? "page" : undefined}
-                        className="flex items-center justify-between border-b-2 border-ink px-5 py-4 text-display text-3xl text-foreground transition-colors hover:bg-ink hover:text-surface aria-[current=page]:bg-ink aria-[current=page]:text-surface"
+                        className={DRAWER_ROW}
                       >
                         {item.label}
                         <ArrowUpRight aria-hidden="true" className="size-5" />
                       </NextLink>
                     </li>
                   ))}
-                  <li>
-                    <NextLink
-                      href={ROUTES.register}
-                      onClick={closeMenu}
-                      className="flex items-center justify-between border-b-2 border-ink bg-signal-yellow px-5 py-4 text-display text-3xl text-on-signal"
-                    >
-                      Get started
-                      <ArrowUpRight aria-hidden="true" className="size-5" />
-                    </NextLink>
-                  </li>
+
+                  {user && dashboardHref ? (
+                    <>
+                      <li>
+                        <NextLink
+                          href={dashboardHref}
+                          onClick={closeMenu}
+                          className={DRAWER_ROW_YELLOW}
+                        >
+                          Dashboard
+                          <ArrowUpRight aria-hidden="true" className="size-5" />
+                        </NextLink>
+                      </li>
+                      <li>
+                        <button
+                          type="button"
+                          disabled={isSigningOut}
+                          onClick={() => {
+                            closeMenu();
+                            void signOut();
+                          }}
+                          className={DRAWER_ROW}
+                        >
+                          Sign out
+                          <LogOut aria-hidden="true" className="size-5" />
+                        </button>
+                      </li>
+                    </>
+                  ) : (
+                    <>
+                      <li>
+                        <NextLink
+                          href={ROUTES.login}
+                          onClick={closeMenu}
+                          aria-current={isActive(ROUTES.login) ? "page" : undefined}
+                          className={DRAWER_ROW}
+                        >
+                          Log in
+                          <ArrowUpRight aria-hidden="true" className="size-5" />
+                        </NextLink>
+                      </li>
+                      <li>
+                        <NextLink
+                          href={ROUTES.register}
+                          onClick={closeMenu}
+                          className={DRAWER_ROW_YELLOW}
+                        >
+                          Get started
+                          <ArrowUpRight aria-hidden="true" className="size-5" />
+                        </NextLink>
+                      </li>
+                    </>
+                  )}
                 </ul>
               </nav>
             </Drawer.Body>
