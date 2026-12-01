@@ -18,7 +18,7 @@ export default function WorkspaceError({
   retry: () => void;
 }) {
   return (
-    <main id="main" className="flex min-h-dvh items-center justify-center p-4">
+    <main id="main-content" tabIndex={-1} className="flex min-h-dvh items-center justify-center p-4">
       <div className="w-full max-w-md border-2 border-ink bg-surface shadow-[var(--shadow-hard)]">
         <p className="border-b-2 border-ink bg-signal-red px-5 py-3 caps text-on-signal">Error</p>
         <div className="space-y-4 p-5 sm:p-8">

@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import type { Role } from "@/generated/prisma/enums";
 import { type AuthUser, getCurrentUser } from "@/modules/auth/session";
-import { ROUTES } from "./routes";
+import { DASHBOARD_BY_ROLE } from "./routes";
 import { getWorkspaceRedirect } from "./workspace-access";
 
 /*
@@ -23,18 +23,24 @@ export const getSignedInUser = cache(async (): Promise<AuthUser | null> => {
 
 /**
  * Guards a role's workspace. Returns the user when they may stay; otherwise
- * redirects (to /login, or to the workspace that matches their role).
+ * redirects: signed-out visitors to /login?callbackUrl=<the page they asked
+ * for>, other roles to the catalogue.
+ *
+ * `returnTo` is the page's own path. A layout cannot know which of its pages
+ * was requested, so layouts leave it out and get the workspace's overview;
+ * pages deeper in a workspace should pass their path so the visitor returns
+ * to exactly that page after signing in.
  *
  * Call it in the workspace layout AND in every page: Next.js does not re-run
  * a layout when navigating between its pages, so the page-level call is what
  * guarantees the check on every route.
  */
-export async function requireWorkspaceUser(role: Role): Promise<AuthUser> {
+export async function requireWorkspaceUser(role: Role, returnTo?: string): Promise<AuthUser> {
   const user = await getSignedInUser();
-  if (!user) redirect(ROUTES.login);
 
-  const target = getWorkspaceRedirect(user, role);
+  const target = getWorkspaceRedirect(user, role, returnTo ?? DASHBOARD_BY_ROLE[role]);
   if (target) redirect(target);
 
-  return user;
+  // getWorkspaceRedirect returned null, so there is an active user with this role.
+  return user as AuthUser;
 }

@@ -10,6 +10,7 @@ import {
   Label,
   Radio,
   RadioGroup,
+  toast,
 } from "@heroui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
@@ -17,10 +18,12 @@ import NextLink from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
+import { BrutalistLoader } from "@/components/ui/brutalist-loader";
 import { FormTextField } from "@/components/ui/form-text-field";
 import { fetchSessionUser, SESSION_QUERY_KEY } from "@/hooks/use-current-user";
 import { apiClient, getErrorMessage, isApiError } from "@/lib/api-client";
-import { DASHBOARD_BY_ROLE, ROUTES } from "@/lib/routes";
+import { DEFAULT_AUTHENTICATED_ROUTE, withCallbackUrl } from "@/lib/redirect";
+import { ROUTES } from "@/lib/routes";
 import {
   type RegisterFormOutput,
   type RegisterFormValues,
@@ -41,13 +44,25 @@ const SERVER_FIELDS = ["name", "email", "password", "role"] as const;
  * Account registration.
  *
  * Creates the account through POST /api/v1/auth/register, then signs in with
- * the same details and opens the new workspace. If that automatic sign-in
+ * the same details and goes to the callbackUrl page or the catalogue. If that automatic sign-in
  * fails, the account still exists, so the user is sent to the login page.
  */
-export function RegisterForm({ defaultRole }: { defaultRole?: SelfRegisterRole }) {
+export function RegisterForm({
+  defaultRole,
+  callbackUrl,
+}: {
+  defaultRole?: SelfRegisterRole;
+  /** Where to go after signing up instead of the catalogue. Already checked by getSafeCallbackUrl. */
+  callbackUrl?: string;
+}) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [formError, setFormError] = useState<string | null>(null);
+  // True once the account exists and the automatic sign-in has started.
+  const [isRedirecting, setRedirecting] = useState(false);
+
+  // Fallback when the automatic sign-in after registering fails: log in by hand, then continue.
+  const loginAfterRegister = withCallbackUrl(`${ROUTES.login}?registered=1`, callbackUrl);
 
   const {
     control,
@@ -96,9 +111,10 @@ export function RegisterForm({ defaultRole }: { defaultRole?: SelfRegisterRole }
       return;
     }
 
+    setRedirecting(true);
     const outcome = await signInWithCredentials({ email: values.email, password: values.password });
     if (outcome !== "ok") {
-      router.push(`${ROUTES.login}?registered=1`);
+      router.push(loginAfterRegister);
       return;
     }
 
@@ -108,15 +124,19 @@ export function RegisterForm({ defaultRole }: { defaultRole?: SelfRegisterRole }
         queryFn: fetchSessionUser,
         staleTime: 0,
       });
-      router.replace(user ? DASHBOARD_BY_ROLE[user.role] : `${ROUTES.login}?registered=1`);
+      if (user) toast.success(`Account created. Signed in as ${user.name}.`);
+      router.replace(user ? (callbackUrl ?? DEFAULT_AUTHENTICATED_ROUTE) : loginAfterRegister);
       router.refresh();
     } catch {
-      router.push(`${ROUTES.login}?registered=1`);
+      router.push(loginAfterRegister);
     }
   });
 
+  const isBusy = isSubmitting || isRedirecting;
+
   return (
     <div className="space-y-6">
+      <div className="relative">
       <Form
         aria-label="Create an account"
         validationBehavior="aria"
@@ -192,15 +212,21 @@ export function RegisterForm({ defaultRole }: { defaultRole?: SelfRegisterRole }
           </Alert>
         ) : null}
 
-        <Button type="submit" size="lg" fullWidth isPending={isSubmitting}>
-          {isSubmitting ? "Creating account…" : "Create account"}
+        <Button type="submit" size="lg" fullWidth isDisabled={isBusy}>
+          Create account
         </Button>
       </Form>
+        {isBusy ? (
+          <div className="absolute -inset-2 z-10 flex items-center justify-center bg-surface/85">
+            <BrutalistLoader size="sm" label={isRedirecting ? "SIGNING IN..." : "CREATING ACCOUNT..."} />
+          </div>
+        ) : null}
+      </div>
 
       <p className="text-sm text-muted">
         Already have an account?{" "}
         <NextLink
-          href={ROUTES.login}
+          href={withCallbackUrl(ROUTES.login, callbackUrl)}
           className="inline-flex items-center gap-1 font-semibold text-foreground underline underline-offset-4"
         >
           Log in

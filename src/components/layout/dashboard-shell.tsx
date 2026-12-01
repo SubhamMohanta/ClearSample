@@ -6,8 +6,10 @@ import NextLink from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import type { Role } from "@/generated/prisma/enums";
+import { BrutalistLoader } from "@/components/ui/brutalist-loader";
 import { RoleBadge } from "@/components/ui/role-badge";
 import { useSignOut } from "@/hooks/use-sign-out";
+import { DEFAULT_AUTHENTICATED_ROUTE } from "@/lib/redirect";
 import { isSectionActive, WORKSPACES } from "@/lib/workspace-nav";
 import { Logo } from "./logo";
 import { ThemeToggle } from "./theme-toggle";
@@ -36,13 +38,6 @@ export function DashboardShell({ user, children }: { user: ShellUser; children: 
   return (
     <div className="flex min-h-dvh flex-col sm:p-4 lg:p-6">
       <div className="mx-auto flex w-full max-w-7xl flex-1 border-ink bg-surface sm:border-2">
-        <a
-          href="#main"
-          className="sr-only caps focus:not-sr-only focus:absolute focus:start-3 focus:top-3 focus:z-50 focus:bg-signal-yellow focus:px-3 focus:py-2 focus:text-on-signal"
-        >
-          Skip to content
-        </a>
-
         <aside className="hidden w-64 shrink-0 border-e-2 border-ink md:flex">
           <SidebarContent user={user} pathname={pathname} />
         </aside>
@@ -50,7 +45,7 @@ export function DashboardShell({ user, children }: { user: ShellUser; children: 
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="sticky top-0 z-30 flex h-16 items-stretch border-b-2 border-ink bg-surface">
             <div className="flex items-center border-e-2 border-ink px-4 md:hidden">
-              <Logo />
+              <Logo href={DEFAULT_AUTHENTICATED_ROUTE} />
             </div>
             <p className="hidden items-center gap-2 px-6 caps md:flex">
               <span className="text-muted">{workspace.title}</span>
@@ -73,7 +68,7 @@ export function DashboardShell({ user, children }: { user: ShellUser; children: 
             </div>
           </header>
 
-          <main id="main" className="flex-1 p-5 sm:p-8 lg:p-10">
+          <main id="main-content" tabIndex={-1} className="flex-1 p-5 sm:p-8 lg:p-10">
             {children}
           </main>
         </div>
@@ -109,7 +104,7 @@ function SidebarContent({
   return (
     <div className="flex w-full flex-col">
       <div className="flex h-16 shrink-0 items-center border-b-2 border-ink px-5">
-        <Logo onNavigate={onNavigate} />
+        <Logo href={DEFAULT_AUTHENTICATED_ROUTE} onNavigate={onNavigate} />
       </div>
 
       <div className="space-y-2 border-b-2 border-ink px-5 py-4">
@@ -117,7 +112,7 @@ function SidebarContent({
         <RoleBadge role={user.role} />
       </div>
 
-      <nav aria-label="Workspace">
+      <nav aria-label="Workspace navigation">
         <ul>
           {workspace.sections.map((section, index) => {
             if (section.comingIn) {
@@ -164,10 +159,16 @@ function SidebarContent({
             type="button"
             onClick={() => void signOut()}
             disabled={isSigningOut}
-            className="flex flex-1 items-center justify-center gap-2 px-4 py-3 caps outline-none transition-colors hover:bg-ink hover:text-surface focus-visible:bg-ink focus-visible:text-surface disabled:opacity-60"
+            className="flex flex-1 items-center justify-center gap-2 px-4 py-3 caps outline-none transition-colors hover:bg-ink hover:text-surface focus-visible:bg-ink focus-visible:text-surface"
           >
-            <LogOut aria-hidden="true" className="size-4" />
-            {isSigningOut ? "Signing out…" : "Sign out"}
+            {isSigningOut ? (
+              <BrutalistLoader variant="inline" size="sm" label="CLEARING SESSION..." />
+            ) : (
+              <>
+                <LogOut aria-hidden="true" className="size-4" />
+                Sign out
+              </>
+            )}
           </button>
         </div>
       </div>

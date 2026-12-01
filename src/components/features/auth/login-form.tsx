@@ -1,16 +1,18 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Alert, Button, Form } from "@heroui/react";
+import { Alert, Button, Form, toast } from "@heroui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
+import { BrutalistLoader } from "@/components/ui/brutalist-loader";
 import { FormTextField } from "@/components/ui/form-text-field";
 import { fetchSessionUser, SESSION_QUERY_KEY } from "@/hooks/use-current-user";
-import { DASHBOARD_BY_ROLE, ROUTES } from "@/lib/routes";
+import { DEFAULT_AUTHENTICATED_ROUTE, withCallbackUrl } from "@/lib/redirect";
+import { ROUTES } from "@/lib/routes";
 import { loginFormSchema } from "./auth-schemas";
 import { DemoAccountsPanel } from "./demo-accounts-panel";
 import { SHOW_DEMO_ACCOUNTS } from "./demo-accounts";
@@ -19,14 +21,22 @@ import { SIGN_IN_MESSAGES, signInWithCredentials } from "./sign-in";
 /**
  * Email + password login.
  *
- * On success it asks the server who signed in (the session cookie holds only
- * the user id; the role comes from the database) and opens that role's
- * workspace.
+ * On success it confirms the session with the server, then returns the user
+ * to the page they came from (callbackUrl) or, failing that, the catalogue.
  */
-export function LoginForm({ justRegistered }: { justRegistered: boolean }) {
+export function LoginForm({
+  justRegistered,
+  callbackUrl,
+}: {
+  justRegistered: boolean;
+  /** Where to go after logging in instead of the catalogue. Already checked by getSafeCallbackUrl. */
+  callbackUrl?: string;
+}) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [formError, setFormError] = useState<string | null>(null);
+  // Stays true after a successful sign-in, until the next page replaces this one.
+  const [isRedirecting, setRedirecting] = useState(false);
 
   const {
     control,
@@ -57,12 +67,17 @@ export function LoginForm({ justRegistered }: { justRegistered: boolean }) {
         setFormError(SIGN_IN_MESSAGES.invalid);
         return;
       }
-      router.replace(DASHBOARD_BY_ROLE[user.role]);
+      setRedirecting(true);
+      // Announced by screen readers; stays visible across the navigation.
+      toast.success(`Signed in as ${user.name}.`);
+      router.replace(callbackUrl ?? DEFAULT_AUTHENTICATED_ROUTE);
       router.refresh();
     } catch {
       setFormError(SIGN_IN_MESSAGES.unavailable);
     }
   });
+
+  const isBusy = isSubmitting || isRedirecting;
 
   return (
     <div className="space-y-6">
@@ -76,6 +91,7 @@ export function LoginForm({ justRegistered }: { justRegistered: boolean }) {
         </Alert>
       ) : null}
 
+      <div className="relative">
       <Form
         aria-label="Log in"
         validationBehavior="aria"
@@ -107,15 +123,21 @@ export function LoginForm({ justRegistered }: { justRegistered: boolean }) {
           </Alert>
         ) : null}
 
-        <Button type="submit" size="lg" fullWidth isPending={isSubmitting}>
-          {isSubmitting ? "Logging in…" : "Log in"}
+        <Button type="submit" size="lg" fullWidth isDisabled={isBusy}>
+          Log in
         </Button>
       </Form>
+        {isBusy ? (
+          <div className="absolute -inset-2 z-10 flex items-center justify-center bg-surface/85">
+            <BrutalistLoader size="sm" label="SIGNING IN..." />
+          </div>
+        ) : null}
+      </div>
 
       <p className="text-sm text-muted">
         New to ClearSample?{" "}
         <NextLink
-          href={ROUTES.register}
+          href={withCallbackUrl(ROUTES.register, callbackUrl)}
           className="inline-flex items-center gap-1 font-semibold text-foreground underline underline-offset-4"
         >
           Create an account

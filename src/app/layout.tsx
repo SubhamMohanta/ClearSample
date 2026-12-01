@@ -40,6 +40,9 @@ export const viewport: Viewport = {
  *
  * `suppressHydrationWarning` is needed because next-themes sets the theme
  * class on <html> before React hydrates.
+ *
+ * `data-scroll-behavior="smooth"` tells Next.js that the smooth scrolling set
+ * in globals.css is intentional, so it handles it correctly on navigation.
  */
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
@@ -47,9 +50,17 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       lang="en"
       className={`${anton.variable} ${inter.variable} ${jetbrainsMono.variable} light`}
       data-theme="light"
+      data-scroll-behavior="smooth"
       suppressHydrationWarning
     >
       <body className="min-h-dvh bg-background font-sans text-foreground antialiased">
+        {/* First focusable element on every page: lets keyboard users jump past the navigation. */}
+        <a
+          href="#main-content"
+          className="sr-only caps focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-[100001] focus:border-2 focus:border-ink focus:bg-signal-yellow focus:px-4 focus:py-3 focus:text-on-signal"
+        >
+          Skip to main content
+        </a>
         <AppProviders>{children}</AppProviders>
       </body>
     </html>

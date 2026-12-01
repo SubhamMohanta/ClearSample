@@ -5,9 +5,12 @@ import { ArrowUpRight, LogOut, Menu } from "lucide-react";
 import NextLink from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { BrutalistLoader } from "@/components/ui/brutalist-loader";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useSignOut } from "@/hooks/use-sign-out";
+import { DEFAULT_AUTHENTICATED_ROUTE } from "@/lib/redirect";
 import { DASHBOARD_BY_ROLE, LANDING_SECTIONS, ROUTES } from "@/lib/routes";
+import { AuthLink } from "./auth-link";
 import { Logo } from "./logo";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -59,19 +62,14 @@ export function SiteHeader() {
 
   const isActive = (href: string) => !href.includes("#") && pathname.startsWith(href);
   const dashboardHref = user ? DASHBOARD_BY_ROLE[user.role] : null;
+  // Signed-in users treat the catalogue as home; visitors get the landing page.
+  const brandHref = user ? DEFAULT_AUTHENTICATED_ROUTE : ROUTES.home;
 
   return (
     <header className="sticky top-0 z-40 border-b-2 border-ink bg-surface">
-      <a
-        href="#main"
-        className="sr-only caps focus:not-sr-only focus:absolute focus:start-3 focus:top-3 focus:z-50 focus:bg-signal-yellow focus:px-3 focus:py-2 focus:text-on-signal"
-      >
-        Skip to content
-      </a>
-
       <div className="flex h-16 items-stretch">
         <div className="flex items-center border-e-2 border-ink px-4 sm:px-5">
-          <Logo />
+          <Logo href={brandHref} />
         </div>
 
         <p className="hidden items-center border-e-2 border-ink px-5 caps text-muted lg:flex">
@@ -80,7 +78,7 @@ export function SiteHeader() {
           clearance tool
         </p>
 
-        <nav aria-label="Main" className="hidden md:flex">
+        <nav aria-label="Main navigation" className="hidden md:flex">
           <ul className="flex">
             {NAV_ITEMS.map((item) => (
               <li key={item.href} className="flex">
@@ -109,10 +107,16 @@ export function SiteHeader() {
                 type="button"
                 onClick={() => void signOut()}
                 disabled={isSigningOut}
-                className={`${CELL_LINK} hidden gap-2 border-s-2 disabled:opacity-60 md:flex`}
+                className={`${CELL_LINK} hidden gap-2 border-s-2 md:flex`}
               >
-                <LogOut aria-hidden="true" className="size-4" />
-                {isSigningOut ? "Signing out…" : "Sign out"}
+                {isSigningOut ? (
+                  <BrutalistLoader variant="inline" size="sm" label="CLEARING SESSION..." />
+                ) : (
+                  <>
+                    <LogOut aria-hidden="true" className="size-4" />
+                    Sign out
+                  </>
+                )}
               </button>
               <NextLink href={dashboardHref} className={`${YELLOW_CELL} hidden border-s-2 md:flex`}>
                 Dashboard
@@ -121,17 +125,17 @@ export function SiteHeader() {
             </>
           ) : (
             <>
-              <NextLink
-                href={ROUTES.login}
+              <AuthLink
+                to="login"
                 aria-current={isActive(ROUTES.login) ? "page" : undefined}
                 className={`${CELL_LINK} hidden border-s-2 md:flex`}
               >
                 Log in
-              </NextLink>
-              <NextLink href={ROUTES.register} className={`${YELLOW_CELL} hidden border-s-2 md:flex`}>
+              </AuthLink>
+              <AuthLink to="register" className={`${YELLOW_CELL} hidden border-s-2 md:flex`}>
                 Get started
                 <ArrowUpRight aria-hidden="true" className="size-4" />
-              </NextLink>
+              </AuthLink>
             </>
           )}
 
@@ -156,10 +160,10 @@ export function SiteHeader() {
           <Drawer.Dialog aria-label="Menu" className="p-0">
             <Drawer.CloseTrigger />
             <Drawer.Header className="h-16 justify-center border-b-2 border-ink px-5">
-              <Logo onNavigate={closeMenu} />
+              <Logo href={brandHref} onNavigate={closeMenu} />
             </Drawer.Header>
             <Drawer.Body className="p-0">
-              <nav aria-label="Mobile">
+              <nav aria-label="Mobile navigation">
                 <ul>
                   {NAV_ITEMS.map((item) => (
                     <li key={item.href}>
@@ -205,25 +209,25 @@ export function SiteHeader() {
                   ) : (
                     <>
                       <li>
-                        <NextLink
-                          href={ROUTES.login}
+                        <AuthLink
+                          to="login"
                           onClick={closeMenu}
                           aria-current={isActive(ROUTES.login) ? "page" : undefined}
                           className={DRAWER_ROW}
                         >
                           Log in
                           <ArrowUpRight aria-hidden="true" className="size-5" />
-                        </NextLink>
+                        </AuthLink>
                       </li>
                       <li>
-                        <NextLink
-                          href={ROUTES.register}
+                        <AuthLink
+                          to="register"
                           onClick={closeMenu}
                           className={DRAWER_ROW_YELLOW}
                         >
                           Get started
                           <ArrowUpRight aria-hidden="true" className="size-5" />
-                        </NextLink>
+                        </AuthLink>
                       </li>
                     </>
                   )}

@@ -25,11 +25,16 @@ export function LogoMark({ className = "size-8" }: { className?: string }) {
   );
 }
 
-export function Logo({ onNavigate }: { onNavigate?: () => void }) {
+/**
+ * The brand link. Signed-out visitors go to the landing page; callers pass
+ * `href` to send signed-in users to the catalogue instead.
+ */
+export function Logo({ onNavigate, href = ROUTES.home }: { onNavigate?: () => void; href?: string }) {
   return (
     <NextLink
-      href={ROUTES.home}
+      href={href}
       onClick={onNavigate}
+      aria-label={href === ROUTES.home ? "ClearSample home" : "ClearSample catalogue"}
       className="flex items-center gap-2.5 outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
     >
       <LogoMark />

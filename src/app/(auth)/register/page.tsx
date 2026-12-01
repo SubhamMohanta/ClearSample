@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { isSelfRegisterRole } from "@/components/features/auth/auth-schemas";
 import { AuthPanel } from "@/components/features/auth/auth-panel";
 import { RegisterForm } from "@/components/features/auth/register-form";
-import { DASHBOARD_BY_ROLE } from "@/lib/routes";
+import { DEFAULT_AUTHENTICATED_ROUTE, getSafeCallbackUrl } from "@/lib/redirect";
 import { getSignedInUser } from "@/lib/workspace-auth";
 
 export const metadata: Metadata = { title: "Create an account" };
@@ -15,13 +15,15 @@ type RegisterPageProps = {
 /**
  * /register. `?role=PRODUCER` or `?role=RIGHTS_HOLDER` (from the landing
  * page's "Pick your side" links) preselects the account type. Any other value
- * is ignored, so the URL can never offer ADMIN.
+ * is ignored, so the URL can never offer ADMIN. A safe `?callbackUrl=` is
+ * where the new user lands after signing up.
  */
 export default async function RegisterPage({ searchParams }: RegisterPageProps) {
-  const user = await getSignedInUser();
-  if (user) redirect(DASHBOARD_BY_ROLE[user.role]);
+  const { role, callbackUrl: rawCallbackUrl } = await searchParams;
+  const callbackUrl = getSafeCallbackUrl(typeof rawCallbackUrl === "string" ? rawCallbackUrl : null);
 
-  const { role } = await searchParams;
+  const user = await getSignedInUser();
+  if (user) redirect(callbackUrl ?? DEFAULT_AUTHENTICATED_ROUTE);
 
   return (
     <AuthPanel
@@ -39,7 +41,10 @@ export default async function RegisterPage({ searchParams }: RegisterPageProps) 
         </>
       }
     >
-      <RegisterForm defaultRole={isSelfRegisterRole(role) ? role : undefined} />
+      <RegisterForm
+        defaultRole={isSelfRegisterRole(role) ? role : undefined}
+        callbackUrl={callbackUrl ?? undefined}
+      />
     </AuthPanel>
   );
 }
