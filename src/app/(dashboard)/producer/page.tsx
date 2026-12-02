@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
-import { WorkspaceOverview } from "@/components/features/workspace/workspace-overview";
+import { ProducerOverview } from "@/components/features/workspace/overviews";
 import { requireWorkspaceUser } from "@/lib/workspace-auth";
 
 export const metadata: Metadata = { title: "Overview" };
 
 export default async function ProducerOverviewPage() {
-  const user = await requireWorkspaceUser("PRODUCER");
-  return <WorkspaceOverview user={{ name: user.name, email: user.email, role: user.role }} />;
+  const user = await requireWorkspaceUser("PRODUCER", "/producer");
+  const firstName = user.name.split(" ")[0] ?? user.name;
+  return <ProducerOverview firstName={firstName} />;
 }

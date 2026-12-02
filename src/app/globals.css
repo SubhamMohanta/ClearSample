@@ -368,3 +368,32 @@
     animation: brut-loader-fade 1.6s ease-in-out infinite alternate;
   }
 }
+
+/* ───────────────────────── Print ───────────────────────── */
+
+/*
+ * "Print / Save summary" on a license card (license-summary-card.tsx) marks
+ * the card with data-print-target and <body> with data-printing, so only
+ * that card is printed, at full width, without the app around it.
+ */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body[data-printing] * {
+    visibility: hidden;
+  }
+
+  body[data-printing] [data-print-target],
+  body[data-printing] [data-print-target] * {
+    visibility: visible;
+  }
+
+  body[data-printing] [data-print-target] {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+    box-shadow: none;
+  }
+}

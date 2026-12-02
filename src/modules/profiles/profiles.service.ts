@@ -3,10 +3,12 @@ import { getPrisma } from "@/lib/prisma";
 import type { AuthUser } from "@/modules/auth/session";
 import { countGenresByIds } from "@/modules/genres/genres.repository";
 import {
+  ensureProducerProfile,
+  ensureRightsHolderProfile,
   findProducerProfileByUserId,
   findRightsHolderProfileByUserId,
-  updateProducerProfile,
-  updateRightsHolderProfile,
+  saveProducerProfile,
+  saveRightsHolderProfile,
 } from "./profiles.repository";
 import type {
   UpdateProducerProfileInput,
@@ -20,13 +22,19 @@ export async function getMyProfile(actor: AuthUser) {
   const db = getPrisma();
 
   if (actor.role === "PRODUCER") {
-    const profile = await findProducerProfileByUserId(db, actor.id);
-    if (profile) return { type: "PRODUCER" as const, profile };
+    // A producer or rights holder without a profile row gets one here, so
+    // they are never locked out of their own profile page.
+    const profile =
+      (await findProducerProfileByUserId(db, actor.id)) ??
+      (await ensureProducerProfile(db, actor.id, actor.name));
+    return { type: "PRODUCER" as const, profile };
   }
 
   if (actor.role === "RIGHTS_HOLDER") {
-    const profile = await findRightsHolderProfileByUserId(db, actor.id);
-    if (profile) return { type: "RIGHTS_HOLDER" as const, profile };
+    const profile =
+      (await findRightsHolderProfileByUserId(db, actor.id)) ??
+      (await ensureRightsHolderProfile(db, actor.id, actor.name));
+    return { type: "RIGHTS_HOLDER" as const, profile };
   }
 
   // Admins have no marketplace profile.
@@ -48,7 +56,7 @@ export async function updateMyProducerProfile(
     input = { ...input, preferredGenreIds: uniqueIds };
   }
 
-  const profile = await updateProducerProfile(db, actor.id, input);
+  const profile = await saveProducerProfile(db, actor.id, actor.name, input);
   return { type: "PRODUCER" as const, profile };
 }
 
@@ -56,6 +64,6 @@ export async function updateMyRightsHolderProfile(
   actor: AuthUser,
   input: UpdateRightsHolderProfileInput,
 ) {
-  const profile = await updateRightsHolderProfile(getPrisma(), actor.id, input);
+  const profile = await saveRightsHolderProfile(getPrisma(), actor.id, actor.name, input);
   return { type: "RIGHTS_HOLDER" as const, profile };
 }

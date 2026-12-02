@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
-import { WorkspaceOverview } from "@/components/features/workspace/workspace-overview";
+import { RightsHolderOverview } from "@/components/features/workspace/overviews";
 import { requireWorkspaceUser } from "@/lib/workspace-auth";
 
 export const metadata: Metadata = { title: "Overview" };
 
 export default async function RightsHolderOverviewPage() {
-  const user = await requireWorkspaceUser("RIGHTS_HOLDER");
-  return <WorkspaceOverview user={{ name: user.name, email: user.email, role: user.role }} />;
+  const user = await requireWorkspaceUser("RIGHTS_HOLDER", "/rights-holder");
+  const firstName = user.name.split(" ")[0] ?? user.name;
+  return <RightsHolderOverview firstName={firstName} />;
 }

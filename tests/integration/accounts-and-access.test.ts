@@ -198,6 +198,91 @@ describe("/api/v1/profiles/me", () => {
     expect(response.status).toBe(400);
   });
 
+  it("saves emoji and non-Latin text in a bio", async () => {
+    // Regression: on a database created as WIN1252 (the old Windows default
+    // for the local dev database) this failed with PostgreSQL 22P05 and a 500.
+    loginAs(await createRightsHolder());
+    const biography = "Indie label 🙂 इंडी लेबल";
+
+    const response = await patchProfile(
+      jsonRequest("PATCH", "/api/v1/profiles/me", { biography }),
+      undefined,
+    );
+
+    expect(response.status).toBe(200);
+    expect((await readBody(response)).data.profile.biography).toBe(biography);
+  });
+
+  it("answers 400, not 500, for text PostgreSQL can never store", async () => {
+    loginAs(await createProducer());
+
+    // A NUL character is rejected by PostgreSQL in every encoding.
+    const response = await patchProfile(
+      jsonRequest("PATCH", "/api/v1/profiles/me", { biography: "bad\u0000text" }),
+      undefined,
+    );
+
+    expect(response.status).toBe(400);
+    expect((await readBody(response)).error.code).toBe("VALIDATION_ERROR");
+  });
+
+  it("creates a missing producer profile on update instead of failing", async () => {
+    const producer = await createProducer();
+    await getPrisma().producerProfile.delete({ where: { id: producer.profileId } });
+    loginAs(producer);
+
+    const response = await patchProfile(
+      jsonRequest("PATCH", "/api/v1/profiles/me", { biography: "Back again." }),
+      undefined,
+    );
+    const body = await readBody(response);
+
+    expect(response.status).toBe(200);
+    expect(body.data.type).toBe("PRODUCER");
+    // No display name was sent, so the account name is used.
+    expect(body.data.profile.displayName).toBe(producer.name);
+    expect(body.data.profile.biography).toBe("Back again.");
+  });
+
+  it("creates a missing rights holder profile on update, unverified", async () => {
+    const rightsHolder = await createRightsHolder({ verificationStatus: "VERIFIED" });
+    await getPrisma().rightsHolderProfile.delete({ where: { id: rightsHolder.profileId } });
+    loginAs(rightsHolder);
+
+    const response = await patchProfile(
+      jsonRequest("PATCH", "/api/v1/profiles/me", { organizationName: "Tape Label" }),
+      undefined,
+    );
+    const body = await readBody(response);
+
+    expect(response.status).toBe(200);
+    expect(body.data.profile.organizationName).toBe("Tape Label");
+    // A recreated profile never inherits a verified status.
+    expect(body.data.profile.verificationStatus).toBe("UNVERIFIED");
+  });
+
+  it("returns a profile on GET even when the row was missing", async () => {
+    const producer = await createProducer();
+    await getPrisma().producerProfile.delete({ where: { id: producer.profileId } });
+    loginAs(producer);
+
+    const response = await getProfile(getRequest("/api/v1/profiles/me"), undefined);
+
+    expect(response.status).toBe(200);
+    expect((await readBody(response)).data.profile.displayName).toBe(producer.name);
+  });
+
+  it("still answers 404 for an admin, who has no marketplace profile", async () => {
+    loginAs(await createAdmin());
+
+    const response = await patchProfile(
+      jsonRequest("PATCH", "/api/v1/profiles/me", { biography: "x" }),
+      undefined,
+    );
+
+    expect(response.status).toBe(404);
+  });
+
   it("does not let a rights holder mark themselves as verified", async () => {
     const rightsHolder = await createRightsHolder({ verificationStatus: "UNVERIFIED" });
     loginAs(rightsHolder);
