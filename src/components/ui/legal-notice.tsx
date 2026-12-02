@@ -19,6 +19,12 @@ export const LEGAL_COPY = {
   notLegalAdvice:
     "ClearSample records licensing workflows. It is not a law firm and its records are not a " +
     "substitute for independent legal advice.",
+  audioIdentification:
+    "Recognising a recording, for example with an audio-identification app, does not prove " +
+    "who owns its copyright.",
+  requestIsNotPermission:
+    "Sending a clearance request does not grant permission. You may use the sample only once " +
+    "the authorised rights holder approves the request.",
 } as const;
 
 type LegalNoticeProps = {

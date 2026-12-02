@@ -11,7 +11,7 @@ export function SiteFrame({ children }: { children: ReactNode }) {
     <div className="flex min-h-dvh flex-col sm:p-4 lg:p-6">
       <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col border-ink bg-surface sm:border-2">
         <SiteHeader />
-        <main id="main" className="flex-1">
+        <main id="main-content" tabIndex={-1} className="flex flex-1 flex-col">
           {children}
         </main>
         <SiteFooter />

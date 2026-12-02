@@ -10,6 +10,13 @@ describe("getWorkspaceRedirect", () => {
     expect(getWorkspaceRedirect(null, "PRODUCER")).toBe("/login");
   });
 
+  it("carries the requested page as callbackUrl", () => {
+    expect(getWorkspaceRedirect(null, "PRODUCER", "/producer")).toBe("/login?callbackUrl=%2Fproducer");
+    expect(getWorkspaceRedirect(null, "ADMIN", "/admin/users?page=2")).toBe(
+      "/login?callbackUrl=%2Fadmin%2Fusers%3Fpage%3D2",
+    );
+  });
+
   it("treats a suspended account as signed out", () => {
     expect(getWorkspaceRedirect({ role: "PRODUCER", accountStatus: "SUSPENDED" }, "PRODUCER")).toBe(
       "/login",
@@ -17,15 +24,15 @@ describe("getWorkspaceRedirect", () => {
   });
 
   it("lets a user into their own workspace", () => {
-    expect(getWorkspaceRedirect(active("PRODUCER"), "PRODUCER")).toBeNull();
+    expect(getWorkspaceRedirect(active("PRODUCER"), "PRODUCER", "/producer")).toBeNull();
     expect(getWorkspaceRedirect(active("RIGHTS_HOLDER"), "RIGHTS_HOLDER")).toBeNull();
     expect(getWorkspaceRedirect(active("ADMIN"), "ADMIN")).toBeNull();
   });
 
-  it("sends a user who opens another role's workspace to their own", () => {
-    expect(getWorkspaceRedirect(active("PRODUCER"), "ADMIN")).toBe("/producer");
-    expect(getWorkspaceRedirect(active("RIGHTS_HOLDER"), "PRODUCER")).toBe("/rights-holder");
-    expect(getWorkspaceRedirect(active("ADMIN"), "RIGHTS_HOLDER")).toBe("/admin");
+  it("sends a user who opens another role's workspace to the catalogue", () => {
+    expect(getWorkspaceRedirect(active("PRODUCER"), "ADMIN", "/admin")).toBe("/samples");
+    expect(getWorkspaceRedirect(active("RIGHTS_HOLDER"), "PRODUCER")).toBe("/samples");
+    expect(getWorkspaceRedirect(active("ADMIN"), "RIGHTS_HOLDER")).toBe("/samples");
   });
 });
 

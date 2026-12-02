@@ -148,6 +148,23 @@
     scroll-padding-top: 5rem;
   }
 
+  /* Jumping to a #section glides there, unless the visitor asked for less motion. */
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
+  /* <main> takes focus from the skip link; it is a landing spot, not a control, so no ring. */
+  #main-content:focus {
+    outline: none;
+  }
+
+  /* Edge adds its own reveal-password eye; ours (in FormTextField) is the accessible one. */
+  input::-ms-reveal {
+    display: none;
+  }
+
   ::selection {
     background-color: var(--signal-yellow);
     color: var(--on-signal);
@@ -257,4 +274,97 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
+}
+
+/* ───────────────────────── Loader ───────────────────────── */
+
+/*
+ * BrutalistLoader (src/components/ui/brutalist-loader.tsx): equalizer bars
+ * that jump between levels. `steps()` makes the motion snap from one height
+ * to the next instead of gliding, like a hardware level meter.
+ */
+@layer components {
+  /* Hard shadow in ink on light; in the signal yellow on dark, where ink-on-black would vanish. */
+  .brut-loader--card {
+    box-shadow: 5px 5px 0 0 var(--loader-shadow, var(--ink));
+  }
+
+  .dark .brut-loader--card,
+  [data-theme="dark"] .brut-loader--card {
+    --loader-shadow: var(--signal-yellow);
+  }
+
+  .brut-loader__bars {
+    display: inline-flex;
+    align-items: flex-end;
+    flex-shrink: 0;
+    gap: var(--bar-gap);
+    height: var(--bars-height);
+  }
+
+  .brut-loader__bars--sm {
+    --bars-height: 1.125rem;
+    --bar-width: 0.375rem;
+    --bar-gap: 0.125rem;
+    --bar-border: 1.5px;
+  }
+
+  .brut-loader__bars--md {
+    --bars-height: 2.5rem;
+    --bar-width: 0.75rem;
+    --bar-gap: 0.25rem;
+    --bar-border: 2px;
+  }
+
+  .brut-loader__bars--lg {
+    --bars-height: 4rem;
+    --bar-width: 1.125rem;
+    --bar-gap: 0.375rem;
+    --bar-border: 3px;
+  }
+
+  .brut-loader__bar {
+    width: var(--bar-width);
+    height: var(--rest);
+    box-sizing: border-box;
+    border: var(--bar-border) solid var(--ink);
+    background-color: var(--fill);
+    animation: brut-loader-level 0.6s steps(4, jump-none) var(--delay) infinite alternate;
+  }
+
+  /* Fills are fixed (not theme tokens) so the meter looks the same in both themes. */
+  .brut-loader__bar:nth-child(1) { --fill: #ffd500; --rest: 45%; --delay: -0.1s; }
+  .brut-loader__bar:nth-child(2) { --fill: #ff4a2b; --rest: 80%; --delay: -0.45s; }
+  .brut-loader__bar:nth-child(3) { --fill: #3d5afe; --rest: 100%; --delay: -0.25s; }
+  .brut-loader__bar:nth-child(4) { --fill: #3ddc97; --rest: 65%; --delay: -0.55s; }
+  .brut-loader__bar:nth-child(5) { --fill: #ffd500; --rest: 35%; --delay: -0.35s; }
+}
+
+@keyframes brut-loader-level {
+  from {
+    height: 25%;
+  }
+  to {
+    height: 100%;
+  }
+}
+
+@keyframes brut-loader-fade {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.55;
+  }
+}
+
+/* Reduce motion: bars hold their resting heights; the group fades slowly instead. */
+@media (prefers-reduced-motion: reduce) {
+  .brut-loader__bar {
+    animation: none;
+  }
+
+  .brut-loader__bars {
+    animation: brut-loader-fade 1.6s ease-in-out infinite alternate;
+  }
 }

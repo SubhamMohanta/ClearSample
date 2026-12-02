@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: "Page not found" };
 /** Shown for any URL that has no page (including pages still to be built). */
 export default function NotFound() {
   return (
-    <main id="main" className="flex min-h-dvh items-center justify-center p-4">
+    <main id="main-content" tabIndex={-1} className="flex min-h-dvh items-center justify-center p-4">
       <div className="w-full max-w-md border-2 border-ink bg-surface shadow-[var(--shadow-hard)]">
         <div className="flex items-center justify-between border-b-2 border-ink px-5 py-3">
           <LogoMark className="size-7" />

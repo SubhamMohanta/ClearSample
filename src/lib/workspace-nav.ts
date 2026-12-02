@@ -31,7 +31,6 @@ export const WORKSPACES: Record<Role, Workspace> = {
         label: "Catalogue",
         href: ROUTES.samples,
         description: "Search samples by genre, BPM, key and price.",
-        comingIn: "Phase 3",
       },
       {
         label: "Requests",
