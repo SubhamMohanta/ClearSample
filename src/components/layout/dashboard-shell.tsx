@@ -21,14 +21,20 @@ export type ShellUser = { name: string; email: string; role: Role };
  *
  * Desktop: a sidebar with the role's sections, the signed-in user, the theme
  * toggle and Sign out. Phones: a top bar whose menu button opens the same
- * sidebar in a Drawer.
+ * sidebar in a Drawer, which closes on navigation, Escape or a backdrop tap.
  *
  * This component only renders. The role layouts check the session on the
  * server before rendering it.
  */
 export function DashboardShell({ user, children }: { user: ShellUser; children: ReactNode }) {
   const pathname = usePathname();
-  const [isMenuOpen, setMenuOpen] = useState(false);
+  // The menu remembers the page it was opened on, so it is open only on that
+  // page: any navigation (a sidebar link, Back/Forward, a link inside the
+  // page) closes it without an effect. Escape and the backdrop close it
+  // through the Drawer's onOpenChange.
+  const [menuOpenedOn, setMenuOpenedOn] = useState<string | null>(null);
+  const isMenuOpen = menuOpenedOn === pathname;
+  const setMenuOpen = (open: boolean) => setMenuOpenedOn(open ? pathname : null);
   const workspace = WORKSPACES[user.role];
 
   const current =
@@ -115,20 +121,6 @@ function SidebarContent({
       <nav aria-label="Workspace navigation">
         <ul>
           {workspace.sections.map((section, index) => {
-            if (section.comingIn) {
-              return (
-                <li
-                  key={section.href}
-                  className="flex items-center justify-between gap-3 border-b-2 border-ink px-5 py-3 caps text-muted"
-                >
-                  {section.label}
-                  <span className="font-data text-[0.625rem] font-normal tracking-normal normal-case">
-                    {section.comingIn}
-                  </span>
-                </li>
-              );
-            }
-
             const isActive = isSectionActive(pathname, section.href, index === 0);
             return (
               <li key={section.href}>

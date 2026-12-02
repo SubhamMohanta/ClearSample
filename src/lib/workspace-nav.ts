@@ -5,12 +5,6 @@ export type WorkspaceSection = {
   label: string;
   href: string;
   description: string;
-  /**
-   * The build phase that delivers this section. While set, the section is
-   * shown as "not built yet" instead of a link, so nobody lands on a 404.
-   * Delete it when the phase ships.
-   */
-  comingIn?: string;
 };
 
 export type Workspace = { title: string; sections: WorkspaceSection[] };
@@ -83,25 +77,16 @@ export const WORKSPACES: Record<Role, Workspace> = {
         label: "Verifications",
         href: "/admin/verifications",
         description: "Review rights holders' ownership evidence.",
-        comingIn: "Phase 6",
       },
       {
         label: "Users",
         href: "/admin/users",
         description: "Find accounts and suspend or restore them.",
-        comingIn: "Phase 6",
-      },
-      {
-        label: "Disputes",
-        href: "/admin/disputes",
-        description: "Resolve disputes raised on licenses.",
-        comingIn: "Phase 6",
       },
       {
         label: "Audit log",
         href: "/admin/audit-logs",
         description: "Every important action, in order.",
-        comingIn: "Phase 6",
       },
     ],
   },

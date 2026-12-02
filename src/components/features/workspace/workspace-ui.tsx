@@ -128,3 +128,30 @@ export function DetailCell({ label, children }: { label: string; children: React
     </div>
   );
 }
+
+/**
+ * The frame for a data table. Tables can be wider than a phone screen, so the
+ * region scrolls sideways instead of the page; it is focusable so keyboard
+ * users can scroll it too, and named so screen readers announce what it holds.
+ */
+export function TableRegion({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+      className="overflow-x-auto border-2 border-ink outline-none focus-visible:ring-2 focus-visible:ring-focus"
+    >
+      {children}
+    </div>
+  );
+}
+
+/** A column heading with the shared table styling. */
+export function ColumnHeader({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return (
+    <th scope="col" className={`px-3 py-2 text-start caps whitespace-nowrap ${className}`}>
+      {children}
+    </th>
+  );
+}
