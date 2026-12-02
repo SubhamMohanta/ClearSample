@@ -13,8 +13,11 @@ import {
   ShieldEllipsis,
   ShieldX,
   TimerOff,
+  UserCheck,
+  UserX,
 } from "lucide-react";
 import type {
+  AccountStatus,
   LicensingRequestStatus,
   VerificationReviewStatus,
   VerificationStatus,
@@ -141,6 +144,22 @@ export const VERIFICATION_REVIEW_META: Record<VerificationReviewStatus, StatusMe
   },
 };
 
+/** Whether an account can sign in. */
+export const ACCOUNT_STATUS_META: Record<AccountStatus, StatusMeta> = {
+  ACTIVE: {
+    label: "Active",
+    description: "The account can sign in and use its workspace.",
+    color: "success",
+    icon: UserCheck,
+  },
+  SUSPENDED: {
+    label: "Suspended",
+    description: "An admin suspended the account. It is signed out and cannot sign in.",
+    color: "danger",
+    icon: UserX,
+  },
+};
+
 type BadgeSize = "sm" | "md" | "lg";
 
 function MetaBadge({ meta, size = "sm" }: { meta: StatusMeta; size?: BadgeSize }) {
@@ -181,4 +200,8 @@ export function VerificationReviewBadge({
   size?: BadgeSize;
 }) {
   return <MetaBadge meta={VERIFICATION_REVIEW_META[status]} size={size} />;
+}
+
+export function AccountStatusBadge({ status, size }: { status: AccountStatus; size?: BadgeSize }) {
+  return <MetaBadge meta={ACCOUNT_STATUS_META[status]} size={size} />;
 }
