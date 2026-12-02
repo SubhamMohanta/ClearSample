@@ -1,8 +1,9 @@
 "use client";
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient, type Serialized } from "@/lib/api-client";
 import type { PublicSample } from "@/modules/samples/samples.repository";
+import type { CreateSampleInput, UpdateSampleInput } from "@/modules/samples/samples.schemas";
 import { type CatalogueFilters, toApiQuery } from "@/components/features/samples/catalogue-query";
 
 /** A sample as GET /api/v1/samples returns it (dates arrive as strings). */
@@ -56,5 +57,55 @@ export function useGenres() {
     queryKey: sampleKeys.genres,
     queryFn: ({ signal }) => apiClient.get<Genre[]>("/api/v1/genres", { signal }),
     staleTime: 10 * 60_000,
+  });
+}
+
+/* ── A rights holder's own samples ─────────────────────────────────────────
+ *   GET    /samples?mine=true&status   own samples in any status
+ *   POST   /samples                    CreateSampleInput (no file references)
+ *   PATCH  /samples/:id                UpdateSampleInput (partial)
+ *   DELETE /samples/:id                soft delete
+ * Publishing requires a VERIFIED rights holder (the API answers 403 otherwise).
+ */
+
+export type OwnSampleStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
+
+export function useMySamples(params: { status?: OwnSampleStatus; page?: number; pageSize?: number }) {
+  const query = { mine: "true", status: params.status, page: params.page ?? 1, pageSize: params.pageSize ?? 20 };
+  return useQuery({
+    queryKey: ["samples", "mine", query] as const,
+    queryFn: ({ signal }) => apiClient.getPage<CatalogueSample>("/api/v1/samples", { query, signal }),
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Every change to a sample refreshes all sample queries: own lists, the catalogue and details. */
+function useInvalidateSamples() {
+  const queryClient = useQueryClient();
+  return () => queryClient.invalidateQueries({ queryKey: sampleKeys.all });
+}
+
+export function useCreateSample() {
+  const invalidate = useInvalidateSamples();
+  return useMutation({
+    mutationFn: (input: CreateSampleInput) => apiClient.post<SampleDetail>("/api/v1/samples", input),
+    onSettled: invalidate,
+  });
+}
+
+export function useUpdateSample() {
+  const invalidate = useInvalidateSamples();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: UpdateSampleInput }) =>
+      apiClient.patch<SampleDetail>(`/api/v1/samples/${id}`, input),
+    onSettled: invalidate,
+  });
+}
+
+export function useDeleteSample() {
+  const invalidate = useInvalidateSamples();
+  return useMutation({
+    mutationFn: (id: string) => apiClient.delete<{ deleted: true }>(`/api/v1/samples/${id}`),
+    onSettled: invalidate,
   });
 }

@@ -46,6 +46,10 @@ const server = new EmbeddedPostgres({
   password: decodeURIComponent(url.password),
   port,
   persistent: true,
+  // Without this, Windows creates the cluster in its legacy code page
+  // (WIN1252), which cannot store emoji or non-Latin text such as Hindi, and
+  // every save containing them fails. Hosted PostgreSQL is UTF-8; match it.
+  initdbFlags: ["--encoding=UTF8"],
   // PostgreSQL 18 starts background "io worker" processes by default. On
   // Windows one of them can outlive the server after Ctrl+C and keep the port
   // busy. Synchronous IO does not use these workers.
@@ -66,6 +70,33 @@ await server.start();
 if (isFirstRun) {
   await server.createDatabase(databaseName);
   console.log(`Created database "${databaseName}".`);
+}
+
+// A data directory created before the UTF-8 fix keeps its old encoding.
+try {
+  const client = server.getPgClient(databaseName);
+  await client.connect();
+  const { rows } = await client.query(
+    "SELECT pg_encoding_to_char(encoding) AS encoding FROM pg_database WHERE datname = current_database()",
+  );
+  await client.end();
+  const encoding = rows[0]?.encoding;
+  if (encoding && encoding !== "UTF8") {
+    console.warn(
+      [
+        "",
+        `WARNING: this local database uses the ${encoding} encoding, not UTF-8.`,
+        "Text with emoji or non-Latin characters cannot be saved in it.",
+        "To recreate it as UTF-8 (this deletes local development data):",
+        "  1. stop this script (Ctrl+C)",
+        "  2. delete the .data/postgres folder",
+        "  3. npm run db:start, then npm run db:deploy and npm run db:seed",
+        "",
+      ].join("\n"),
+    );
+  }
+} catch {
+  // The check is only advice; never block startup on it.
 }
 
 console.log(`PostgreSQL is running on localhost:${port} (database "${databaseName}").`);

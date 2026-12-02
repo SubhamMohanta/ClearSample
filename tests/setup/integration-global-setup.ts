@@ -26,6 +26,8 @@ export default async function setup(project: TestProject) {
     password: TEST_PASSWORD,
     port: TEST_PORT,
     persistent: false,
+    // Same encoding as production and CI, also on Windows (see scripts/dev-db.mjs).
+    initdbFlags: ["--encoding=UTF8"],
     // PostgreSQL 18 starts background "io worker" processes by default. On
     // Windows one of them can outlive the server and keep the port busy for
     // the next run. Synchronous IO does not use these workers.

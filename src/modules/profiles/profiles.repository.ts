@@ -30,33 +30,76 @@ export function findRightsHolderProfileByUserId(db: DbClient, userId: string) {
   });
 }
 
-export function updateProducerProfile(
+/**
+ * Returns the producer's profile, creating a minimal one first if the row is
+ * missing. Registration always creates the profile together with the user,
+ * so this only matters for accounts made some other way (older data, manual
+ * database edits). `upsert` with an empty update means "create if absent".
+ */
+export function ensureProducerProfile(db: DbClient, userId: string, displayName: string) {
+  return db.producerProfile.upsert({
+    where: { userId },
+    update: {},
+    create: { userId, displayName },
+    select: producerProfileSelect,
+  });
+}
+
+/** Same as ensureProducerProfile, for rights holders. A new profile starts UNVERIFIED. */
+export function ensureRightsHolderProfile(db: DbClient, userId: string, organizationName: string) {
+  return db.rightsHolderProfile.upsert({
+    where: { userId },
+    update: {},
+    create: { userId, organizationName },
+    select: rightsHolderProfileSelect,
+  });
+}
+
+/**
+ * Saves a producer's profile changes. Uses `upsert` rather than `update`,
+ * so a missing profile row is created (named `fallbackDisplayName` unless
+ * the request sets a display name) instead of failing with Prisma P2025.
+ */
+export function saveProducerProfile(
   db: DbClient,
   userId: string,
+  fallbackDisplayName: string,
   data: { displayName?: string; biography?: string | null; preferredGenreIds?: string[] },
 ) {
-  return db.producerProfile.update({
+  const genres = data.preferredGenreIds?.map((id) => ({ id }));
+  return db.producerProfile.upsert({
     where: { userId },
-    data: {
+    update: {
       displayName: data.displayName,
       biography: data.biography,
       // `set` replaces the whole list of linked genres with the given one.
-      preferredGenres: data.preferredGenreIds
-        ? { set: data.preferredGenreIds.map((id) => ({ id })) }
-        : undefined,
+      preferredGenres: genres ? { set: genres } : undefined,
+    },
+    create: {
+      userId,
+      displayName: data.displayName ?? fallbackDisplayName,
+      biography: data.biography ?? null,
+      preferredGenres: genres ? { connect: genres } : undefined,
     },
     select: producerProfileSelect,
   });
 }
 
-export function updateRightsHolderProfile(
+/** Saves a rights holder's profile changes, creating the row if it is missing. */
+export function saveRightsHolderProfile(
   db: DbClient,
   userId: string,
+  fallbackOrganizationName: string,
   data: { organizationName?: string; biography?: string | null },
 ) {
-  return db.rightsHolderProfile.update({
+  return db.rightsHolderProfile.upsert({
     where: { userId },
-    data,
+    update: data,
+    create: {
+      userId,
+      organizationName: data.organizationName ?? fallbackOrganizationName,
+      biography: data.biography ?? null,
+    },
     select: rightsHolderProfileSelect,
   });
 }

@@ -121,3 +121,47 @@ describe("withErrorHandling", () => {
     expect(response.status).toBe(500);
   });
 });
+
+describe("database errors that are really bad input", () => {
+  /** The shape Prisma gives a PostgreSQL error passed through its pg driver adapter. */
+  function prismaDatabaseError(sqlState: string) {
+    return Object.assign(new Error("Invalid `db.model.update()` invocation"), {
+      name: "PrismaClientKnownRequestError",
+      code: "P2039",
+      meta: { driverAdapterError: { cause: { originalCode: sqlState, kind: "postgres" } } },
+    });
+  }
+
+  it("answers 400, not 500, when the database's encoding cannot store a character", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const response = toErrorResponse(prismaDatabaseError("22P05"));
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body.error.code).toBe("VALIDATION_ERROR");
+    expect(body.error.message).toMatch(/can't be saved/);
+    // No database internals in the response.
+    expect(JSON.stringify(body)).not.toMatch(/WIN1252|22P05|invocation/);
+  });
+
+  it("answers 400 for text that is invalid in the database's encoding", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(toErrorResponse(prismaDatabaseError("22021")).status).toBe(400);
+  });
+
+  it("answers 404 when the row to change no longer exists (Prisma P2025)", async () => {
+    const error = Object.assign(new Error("No record was found for an update."), {
+      name: "PrismaClientKnownRequestError",
+      code: "P2025",
+    });
+    const response = toErrorResponse(error);
+
+    expect(response.status).toBe(404);
+    expect((await response.json()).error.code).toBe("NOT_FOUND");
+  });
+
+  it("still answers 500 for other database errors", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(toErrorResponse(prismaDatabaseError("57014")).status).toBe(500);
+  });
+});
