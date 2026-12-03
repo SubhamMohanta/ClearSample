@@ -34,6 +34,7 @@ tags:
   - name: Disputes
   - name: Verification
   - name: Admin
+  - name: AI
 
 paths:
   /api/v1/health:
@@ -829,6 +830,51 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/v1/ai/chat:
+    post:
+      tags: [AI]
+      summary: Ask the ClearSample assistant a question
+      description: |
+        Public. Guests can search published samples and read the workflow
+        guides; signed-in users can also list their own licensing requests and
+        summarise the terms of a request they take part in. The assistant is
+        read-only: it never approves, rejects or changes anything, and it gives
+        workflow guidance, not legal advice.
+
+        Only the last 6 `history` turns are used. Limited to 10 messages per
+        minute and 200 per day per user (per IP address for guests). A 429 is
+        also returned when the AI provider's quota is used up. Every call,
+        including refused ones, is recorded in the AI usage log (token counts
+        and latency only, never the text).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AiChatInput" }
+            example:
+              message: How does a counteroffer work?
+              history: []
+      responses:
+        "200":
+          description: The answer. A request blocked by the provider's safety filter also returns 200, with a short refusal and `usage.status` BLOCKED.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Success"
+                  - properties:
+                      data: { $ref: "#/components/schemas/AiChatResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "413": { description: The request body is too large. }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: The AI provider is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Failure" }
+
 security:
   - sessionCookie: []
 
@@ -1268,3 +1314,62 @@ components:
             id: { type: string, format: uuid }
             name: { type: string }
             role: { $ref: "#/components/schemas/Role" }
+    AiChatInput:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        history:
+          type: array
+          maxItems: 20
+          description: Earlier turns, oldest first. Only the last 6 are used.
+          items:
+            type: object
+            additionalProperties: false
+            required: [role, content]
+            properties:
+              role: { type: string, enum: [user, assistant] }
+              content: { type: string, minLength: 1, maxLength: 4000 }
+    AiCitation:
+      type: object
+      required: [type, id, title]
+      properties:
+        type: { type: string, enum: [GUIDE, SAMPLE, LICENSING_REQUEST] }
+        id: { type: string, description: "A guide slug, or a sample or request id." }
+        title: { type: string }
+        url: { type: string, description: In-app link, when the cited thing has a page. }
+        snippet: { type: string }
+        similarity: { type: number }
+    AiChatResponse:
+      type: object
+      required: [answer, citations, toolCalls, disclaimer, usage]
+      properties:
+        answer: { type: string }
+        citations:
+          type: array
+          items: { $ref: "#/components/schemas/AiCitation" }
+        toolCalls:
+          type: array
+          items:
+            type: object
+            required: [name, ok]
+            properties:
+              name:
+                type: string
+                enum: [search_samples, get_my_licensing_requests, explain_licensing_workflow, summarize_request_terms]
+              ok: { type: boolean }
+              error:
+                type: string
+                enum: [UNKNOWN_TOOL, INVALID_ARGUMENTS, AUTH_REQUIRED, NOT_APPLICABLE, NOT_FOUND, FORBIDDEN, TOOL_FAILED]
+        disclaimer: { type: string }
+        usage:
+          type: object
+          properties:
+            provider: { type: string, enum: [gemini, mock] }
+            model: { type: string }
+            promptTokens: { type: integer }
+            completionTokens: { type: integer }
+            totalTokens: { type: integer }
+            latencyMs: { type: integer }
+            status: { type: string, enum: [SUCCESS, BLOCKED, RATE_LIMITED, ERROR] }

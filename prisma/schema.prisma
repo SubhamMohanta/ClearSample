@@ -97,6 +97,24 @@ enum DisputeStatus {
   DISMISSED
 }
 
+/// Where a knowledge chunk for the AI assistant comes from.
+enum KnowledgeSourceType {
+  /// A ClearSample help document (src/modules/ai/knowledge-base.ts).
+  GUIDE
+  /// A published catalogue sample.
+  SAMPLE
+}
+
+/// Outcome of one AI assistant request.
+enum AiUsageStatus {
+  SUCCESS
+  /// The model provider refused the prompt (safety filter).
+  BLOCKED
+  /// Refused by ClearSample's own limiter or by the provider's quota.
+  RATE_LIMITED
+  ERROR
+}
+
 // ───────────────────────────── Accounts ─────────────────────────────
 
 model User {
@@ -118,6 +136,7 @@ model User {
   auditLogs             AuditLog[]
   disputesRaised        Dispute[]            @relation("DisputeRaisedBy")
   disputesResolved      Dispute[]            @relation("DisputeResolvedBy")
+  aiUsageLogs           AiUsageLog[]
 
   @@index([role])
   @@index([accountStatus])
@@ -364,4 +383,59 @@ model AuditLog {
   @@index([actorId])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+// ───────────────────────────── AI assistant ─────────────────────────────
+
+/// A piece of text the AI assistant can retrieve, with its embedding.
+/// The vector column and its HNSW cosine index are created by raw SQL in the
+/// migration (Prisma cannot express them), and every read or write of
+/// `embedding` goes through raw SQL in src/modules/ai/rag.service.ts.
+/// Re-indexing is idempotent: (sourceType, sourceId, chunkIndex) is unique.
+model KnowledgeChunk {
+  id         String                     @id @default(uuid()) @db.Uuid
+  sourceType KnowledgeSourceType        @map("source_type")
+  /// The guide's slug or the sample's id. Always set in practice, because
+  /// PostgreSQL treats NULLs as distinct in the unique constraint below.
+  sourceId   String?                    @map("source_id") @db.VarChar(64)
+  chunkIndex Int                        @map("chunk_index")
+  title      String                     @db.VarChar(200)
+  content    String
+  /// Includes the embedding model and a hash of the embedded text, so an
+  /// unchanged chunk is never embedded twice and vectors from different
+  /// models are never compared with each other.
+  metadata   Json
+  embedding  Unsupported("vector(768)")
+  createdAt  DateTime                   @default(now()) @map("created_at")
+  updatedAt  DateTime                   @updatedAt @map("updated_at")
+
+  @@unique([sourceType, sourceId, chunkIndex])
+  @@map("knowledge_chunks")
+}
+
+/// One row per AI assistant request, successful or not. Prompts and answers
+/// are not stored: only who asked, what it cost and how it ended.
+model AiUsageLog {
+  id               String        @id @default(uuid()) @db.Uuid
+  /// Null for guests, or after the user is deleted.
+  userId           String?       @map("user_id") @db.Uuid
+  /// The caller's role at the time, or "GUEST".
+  role             String        @db.VarChar(20)
+  provider         String        @db.VarChar(30)
+  model            String        @db.VarChar(100)
+  promptTokens     Int           @default(0) @map("prompt_tokens")
+  completionTokens Int           @default(0) @map("completion_tokens")
+  totalTokens      Int           @default(0) @map("total_tokens")
+  latencyMs        Int           @default(0) @map("latency_ms")
+  toolsCalled      String[]      @map("tools_called")
+  status           AiUsageStatus
+  errorCode        String?       @map("error_code") @db.VarChar(50)
+  createdAt        DateTime      @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([createdAt])
+  @@map("ai_usage_logs")
 }

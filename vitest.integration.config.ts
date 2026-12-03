@@ -1,8 +1,9 @@
 import path from "node:path";
 import { defineConfig } from "vitest/config";
 
-// Integration tests: run against a real, temporary PostgreSQL server that is
-// created before the tests and deleted afterwards (see tests/setup).
+// Integration tests: run against a real, temporary PostgreSQL database (with
+// pgvector) that is created before the tests and dropped afterwards
+// (see tests/setup). Needs `docker compose up -d` locally.
 // Run with `npm run test:integration`.
 export default defineConfig({
   resolve: {
@@ -10,7 +11,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["tests/integration/**/*.test.ts"],
+    include: ["tests/integration/**/*.test.ts", "tests/ai/integration/**/*.test.ts"],
     globalSetup: ["tests/setup/integration-global-setup.ts"],
     setupFiles: ["tests/setup/integration-env.ts"],
     // All files share one database, so they run one after another.

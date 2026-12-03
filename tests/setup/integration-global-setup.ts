@@ -1,46 +1,81 @@
 import { execSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import EmbeddedPostgres from "embedded-postgres";
 import type { TestProject } from "vitest/node";
 
 /**
  * Runs once before all integration tests.
  *
- * It starts a brand-new PostgreSQL server in a temporary folder, on its own
- * port, applies the migrations, and deletes everything afterwards. The tests
- * therefore can never touch (or destroy) the development database in ./.data.
+ * The migrations need the pgvector extension (the AI assistant's vector
+ * search), which the embedded PostgreSQL binaries do not include. So the tests
+ * use a PostgreSQL server that has it, and on that server they create a
+ * brand-new, uniquely named database, apply the migrations, and drop the
+ * database afterwards. The tests therefore never touch the development
+ * database itself, only a temporary sibling of it.
+ *
+ * Which server:
+ *   - TEST_DATABASE_ADMIN_URL, when set (CI sets it). Any database on the
+ *     server works; it is only used to create and drop the test database.
+ *   - Otherwise the server in DATABASE_URL from .env, which must be on this
+ *     machine: the Docker container from docker-compose.yml
+ *     (pgvector/pgvector:pg16). Start it with `docker compose up -d`.
  */
-const TEST_PORT = 54329;
-const TEST_USER = "clearsample_test";
-const TEST_PASSWORD = "clearsample_test";
-const TEST_DATABASE = "clearsample_test";
+function resolveAdminUrl(): URL {
+  const explicit = process.env.TEST_DATABASE_ADMIN_URL;
+  if (explicit) return new URL(explicit);
+
+  try {
+    process.loadEnvFile();
+  } catch {
+    // No .env file.
+  }
+  const devUrl = process.env.DATABASE_URL;
+  if (!devUrl) {
+    throw new Error(
+      "Integration tests need PostgreSQL with pgvector. Run `docker compose up -d` and set " +
+        "DATABASE_URL in .env, or set TEST_DATABASE_ADMIN_URL.",
+    );
+  }
+  const url = new URL(devUrl);
+  if (url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
+    throw new Error(
+      `DATABASE_URL points at "${url.hostname}", not this machine. Set TEST_DATABASE_ADMIN_URL ` +
+        "to a disposable PostgreSQL server with pgvector to run the integration tests.",
+    );
+  }
+  return url;
+}
+
+function withDatabase(url: URL, database: string): string {
+  const copy = new URL(url);
+  copy.pathname = `/${database}`;
+  return copy.toString();
+}
+
+/** Runs one SQL statement through the Prisma CLI (no extra driver needed). */
+function runSql(databaseUrl: string, sql: string): void {
+  execSync("npx prisma db execute --stdin", {
+    env: { ...process.env, DATABASE_URL: databaseUrl },
+    input: sql,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
 
 export default async function setup(project: TestProject) {
-  const databaseDir = await mkdtemp(path.join(os.tmpdir(), "clearsample-test-db-"));
+  const adminUrl = resolveAdminUrl();
+  const serverUrl = withDatabase(adminUrl, "postgres");
+  // Unique per run, so parallel runs and leftovers from a crash never collide.
+  const testDatabase = `clearsample_test_${Date.now()}_${process.pid}`;
+  const databaseUrl = withDatabase(adminUrl, testDatabase);
 
-  const server = new EmbeddedPostgres({
-    databaseDir,
-    user: TEST_USER,
-    password: TEST_PASSWORD,
-    port: TEST_PORT,
-    persistent: false,
-    // Same encoding as production and CI, also on Windows (see scripts/dev-db.mjs).
-    initdbFlags: ["--encoding=UTF8"],
-    // PostgreSQL 18 starts background "io worker" processes by default. On
-    // Windows one of them can outlive the server and keep the port busy for
-    // the next run. Synchronous IO does not use these workers.
-    postgresFlags: ["-c", "io_method=sync"],
-    onLog: () => {},
-    onError: () => {},
-  });
+  try {
+    runSql(serverUrl, `CREATE DATABASE "${testDatabase}" ENCODING 'UTF8' TEMPLATE template0`);
+  } catch (error) {
+    throw new Error(
+      `Could not create the test database on ${adminUrl.host}. Is PostgreSQL running ` +
+        "(`docker compose up -d`)?\n" + String((error as { stderr?: Buffer }).stderr ?? error),
+    );
+  }
 
-  await server.initialise();
-  await server.start();
-  await server.createDatabase(TEST_DATABASE);
-
-  const databaseUrl = `postgresql://${TEST_USER}:${TEST_PASSWORD}@localhost:${TEST_PORT}/${TEST_DATABASE}`;
+  const dropDatabase = () => runSql(serverUrl, `DROP DATABASE IF EXISTS "${testDatabase}" WITH (FORCE)`);
 
   try {
     // Build the tables exactly the way a real deployment does.
@@ -49,16 +84,18 @@ export default async function setup(project: TestProject) {
       stdio: "pipe",
     });
   } catch (error) {
-    await server.stop();
-    await rm(databaseDir, { recursive: true, force: true });
-    throw error;
+    dropDatabase();
+    throw new Error(
+      "Applying the migrations to the test database failed. The server needs the pgvector " +
+        "extension (use the pgvector/pgvector:pg16 image).\n" +
+        String((error as { stderr?: Buffer }).stderr ?? error),
+    );
   }
 
   project.provide("databaseUrl", databaseUrl);
 
   return async function teardown() {
-    await server.stop();
-    await rm(databaseDir, { recursive: true, force: true });
+    dropDatabase();
   };
 }
 

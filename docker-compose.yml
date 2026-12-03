@@ -5,9 +5,11 @@
 #   docker compose down       stop (data is kept in the named volume)
 #   docker compose down -v    stop AND delete all local data
 #
-# The image is PostgreSQL 16 with the pgvector extension installed, ready for
-# future vector search / RAG work. The extension is available but not enabled;
-# a migration will run `CREATE EXTENSION vector` when it is first needed.
+# The image is PostgreSQL 16 with the pgvector extension installed. The
+# add_ai_rag_and_usage_logs migration runs `CREATE EXTENSION vector` for the
+# AI assistant's vector search, so this image (or another server with
+# pgvector) is required. The integration tests also create and drop their own
+# temporary database on this server.
 #
 # The defaults below match DATABASE_URL in .env.example. They are throwaway
 # local-development credentials, not production secrets. To use different

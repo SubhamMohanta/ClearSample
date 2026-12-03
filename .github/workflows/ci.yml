@@ -1,8 +1,10 @@
 # Continuous integration: runs on every pull request and every push to main.
 #
 # It uses only the free GitHub-hosted runner. No secrets are needed:
-# - the integration tests start their own temporary PostgreSQL (embedded-postgres),
-#   exactly as they do locally;
+# - the integration tests create a temporary database on the PostgreSQL +
+#   pgvector service container below, exactly as they do locally on the
+#   Docker container from docker-compose.yml;
+# - the AI assistant runs on its offline mock provider (no Gemini key);
 # - the build gets placeholder values, because `next build` never connects to
 #   the database (every API route is rendered on request).
 
@@ -28,6 +30,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    # Same image as docker-compose.yml: PostgreSQL 16 with pgvector.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - name: Check out the code
         uses: actions/checkout@v5
@@ -51,6 +69,8 @@ jobs:
 
       - name: Integration tests
         run: npm run test:integration
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://ci:ci@localhost:5432/ci
 
       - name: Build
         run: npm run build

@@ -12,15 +12,16 @@ contains the backend API.
 
 ## Quick start
 
-Requires Node.js 24+. PostgreSQL is run for you; no install needed.
+Requires Node.js 24+ and Docker (PostgreSQL 16 with pgvector).
 
 ```bash
 npm install
 cp .env.example .env        # then set AUTH_SECRET, see docs/development.md
-npm run db:start            # terminal 1: local PostgreSQL, leave running
-npm run db:deploy           # terminal 2: create the tables
-npm run db:seed             #             optional sample data
-npm run dev                 #             API on http://localhost:3000
+docker compose up -d        # local PostgreSQL + pgvector
+npm run db:deploy           # create the tables
+npm run db:seed             # optional sample data
+npm run ai:index            # optional: vector index for the AI assistant
+npm run dev                 # API on http://localhost:3000
 ```
 
 ```bash
@@ -37,4 +38,4 @@ npm run test:all
 
 ## Stack
 
-Next.js (App Router) · TypeScript · PostgreSQL · Prisma · Auth.js · Zod · Vitest
+Next.js (App Router) · TypeScript · PostgreSQL + pgvector · Prisma · Auth.js · Zod · Vitest · Gemini API (optional)

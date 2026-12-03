@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // Every other integration test replaces Auth.js with a stand-in. This file
 // switches the real library back on, to test the actual sign-in: the CSRF
@@ -12,6 +12,21 @@ import { useCleanDatabase } from "../helpers/db";
 import { createProducer, TEST_PASSWORD } from "../helpers/factories";
 
 useCleanDatabase();
+
+// These tests sign in with wrong passwords, missing CSRF tokens and a tampered
+// cookie on purpose. Auth.js logs each refusal as "[auth][error] ..." with a
+// stack trace, which reads like a failure in the test output. Those expected
+// lines are dropped here; anything else still reaches the console.
+const realConsoleError = console.error;
+beforeAll(() => {
+  vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+    if (typeof args[0] === "string" && args[0].startsWith("[auth]")) return;
+    realConsoleError(...args);
+  });
+});
+afterAll(() => {
+  vi.restoreAllMocks();
+});
 
 const BASE = "http://localhost:3000";
 const SESSION_COOKIE = "authjs.session-token";
