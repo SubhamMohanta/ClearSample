@@ -4,6 +4,8 @@ import { loginRateLimiter, registerRateLimiter } from "@/lib/rate-limit";
 import { logout } from "./auth";
 
 const TABLES = [
+  "ai_usage_logs",
+  "knowledge_chunks",
   "audit_logs",
   "disputes",
   "licenses",

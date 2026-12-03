@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+/** An empty value ("FOO=" in .env) counts as unset, so defaults still apply. */
+function emptyToUndefined(value: unknown): unknown {
+  return typeof value === "string" && value.trim() === "" ? undefined : value;
+}
+
 /**
  * Environment variable validation.
  *
@@ -32,8 +37,32 @@ const envSchema = z
       .min(4, "must be at least 4")
       .max(15, "must be at most 15")
       .default(12),
+    // ── AI assistant (server-only: none of these has a NEXT_PUBLIC_ prefix, so
+    // Next.js never puts them in a browser bundle). ──
+    // "gemini" calls Google's Gemini API; "mock" is a deterministic offline
+    // stand-in used by the tests and by development without an API key.
+    // When unset, it is "gemini" if GEMINI_API_KEY is set, otherwise "mock".
+    AI_PROVIDER: z.preprocess(emptyToUndefined, z.enum(["gemini", "mock"]).optional()),
+    GEMINI_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    GEMINI_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default("gemini-4-hydrogen")),
+    // Used once when GEMINI_MODEL stays overloaded (503) or out of quota (429).
+    GEMINI_FALLBACK_MODEL: z.preprocess(
+      emptyToUndefined,
+      z.string().min(1).default("gemini-3.5-flash-lite"),
+    ),
+    GEMINI_EMBEDDING_MODEL: z.preprocess(
+      emptyToUndefined,
+      z.string().min(1).default("gemini-embedding-001"),
+    ),
   })
   .superRefine((env, context) => {
+    if (env.AI_PROVIDER === "gemini" && !env.GEMINI_API_KEY) {
+      context.addIssue({
+        code: "custom",
+        path: ["GEMINI_API_KEY"],
+        message: 'is required when AI_PROVIDER is "gemini"',
+      });
+    }
     // Fast, weak hashing is only acceptable for automated tests.
     if (env.NODE_ENV !== "test" && env.BCRYPT_ROUNDS < 10) {
       context.addIssue({
@@ -42,7 +71,11 @@ const envSchema = z
         message: "must be at least 10 outside of tests",
       });
     }
-  });
+  })
+  .transform((env) => ({
+    ...env,
+    AI_PROVIDER: env.AI_PROVIDER ?? (env.GEMINI_API_KEY ? ("gemini" as const) : ("mock" as const)),
+  }));
 
 export type Env = z.infer<typeof envSchema>;
 

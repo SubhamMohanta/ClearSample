@@ -10,6 +10,10 @@ process.env.AUTH_SECRET = "integration-test-secret-0123456789abcdef";
 // The lowest bcrypt cost keeps the tests fast. The app only accepts a value
 // this low when NODE_ENV is "test".
 process.env.BCRYPT_ROUNDS = "4";
+// The AI assistant always uses the offline mock in tests: no network, no API
+// key, no cost, even when a real key is set in .env.
+process.env.AI_PROVIDER = "mock";
+delete process.env.GEMINI_API_KEY;
 
 /**
  * Replace Auth.js with a stand-in.

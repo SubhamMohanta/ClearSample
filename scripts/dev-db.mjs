@@ -9,6 +9,10 @@
 //
 // If you later install PostgreSQL or Docker, you do not need this script:
 // just point DATABASE_URL at that server instead.
+//
+// NOTE: these binaries do not include the pgvector extension, which the
+// migrations need since add_ai_rag_and_usage_logs (the AI assistant's vector
+// search). Use `docker compose up -d` (pgvector/pgvector:pg16) instead.
 
 import { existsSync } from "node:fs";
 import path from "node:path";

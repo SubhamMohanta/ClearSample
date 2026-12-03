@@ -17,6 +17,7 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
+    "ai:index": "tsx src/modules/ai/scripts/index-knowledge.ts",
     "postinstall": "prisma generate",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -24,6 +25,7 @@
     "test:all": "npm run test && npm run test:integration"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "@heroui/react": "^3.2.8",
     "@heroui/styles": "^3.2.8",
     "@hookform/resolvers": "^7.0.10",
