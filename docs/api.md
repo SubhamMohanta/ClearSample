@@ -47,7 +47,7 @@ and at most 100 KB. Unknown properties are rejected, not ignored.
 | 415  | `UNSUPPORTED_MEDIA_TYPE` | Body not sent as JSON                                            |
 | 429  | `RATE_LIMITED`           | Too many attempts; see `details.retryAfterSeconds`               |
 | 500  | `INTERNAL_ERROR`         | Unexpected server error (details are logged, never returned)     |
-| 503  | `SERVICE_UNAVAILABLE`    | Database unreachable (health endpoint)                           |
+| 503  | `SERVICE_UNAVAILABLE`    | Database unreachable or pgvector missing (health endpoint)       |
 
 ## Authentication
 
@@ -80,7 +80,7 @@ Roles: **P** producer, **RH** rights holder, **A** admin, **any** signed in,
 
 | Method | Path                    | Who    | Description                              |
 |--------|-------------------------|--------|------------------------------------------|
-| GET    | `/api/v1/health`        | public | App and database status (200 or 503)     |
+| GET    | `/api/v1/health`        | public | DB + pgvector readiness (200 or 503)     |
 | POST   | `/api/v1/auth/register` | public | Create a P or RH account                 |
 | GET    | `/api/v1/auth/session`  | public | Signed-in user or `null`                 |
 

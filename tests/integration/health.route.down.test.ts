@@ -25,6 +25,8 @@ describe("GET /api/v1/health with an unreachable database", () => {
     expect(body.success).toBe(false);
     expect(body.error.code).toBe("SERVICE_UNAVAILABLE");
     expect(body.error.details.checks.database.status).toBe("down");
+    expect(body.error.details.database).toBe("down");
+    expect(body.error.details.pgvector).toBe(false);
   });
 
   it("does not leak the connection details or the underlying error", async () => {

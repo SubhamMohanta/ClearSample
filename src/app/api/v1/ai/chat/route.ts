@@ -5,6 +5,12 @@ import { readJsonBody } from "@/lib/request";
 import { chatRequestSchema, chatWithAssistant } from "@/modules/ai/assistant.service";
 import { getCurrentUser } from "@/modules/auth/session";
 
+// Never cached: every answer depends on the question and the signed-in user.
+export const dynamic = "force-dynamic";
+// A multi-step tool-calling run (with retries and the fallback model) can take
+// longer than a serverless platform's default function timeout; allow 60 s.
+export const maxDuration = 60;
+
 /**
  * POST /api/v1/ai/chat
  * Public. Asks the ClearSample assistant one question.

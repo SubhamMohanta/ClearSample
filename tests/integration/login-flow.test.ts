@@ -17,10 +17,25 @@ useCleanDatabase();
 // cookie on purpose. Auth.js logs each refusal as "[auth][error] ..." with a
 // stack trace, which reads like a failure in the test output. Those expected
 // lines are dropped here; anything else still reaches the console.
+//
+// Auth.js writes the "[auth][error]" line with a colour code in front of it
+// (so it does not start with "[auth]"), then the stack trace in a second,
+// separate console.error call.
 const realConsoleError = console.error;
+const AUTH_LOG_LINE = /\[auth\]\[(?:error|cause|details)\]/;
+const STACK_TRACE = /^\s*at\s/;
 beforeAll(() => {
+  let afterAuthLine = false;
   vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
-    if (typeof args[0] === "string" && args[0].startsWith("[auth]")) return;
+    const first = typeof args[0] === "string" ? args[0] : "";
+    if (AUTH_LOG_LINE.test(first)) {
+      afterAuthLine = true;
+      return;
+    }
+    // The stack trace that belongs to the Auth.js line just dropped.
+    const isAuthStack = afterAuthLine && STACK_TRACE.test(first);
+    afterAuthLine = false;
+    if (isAuthStack) return;
     realConsoleError(...args);
   });
 });

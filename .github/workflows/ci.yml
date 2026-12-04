@@ -1,12 +1,12 @@
 # Continuous integration: runs on every pull request and every push to main.
 #
 # It uses only the free GitHub-hosted runner. No secrets are needed:
-# - the integration tests create a temporary database on the PostgreSQL +
-#   pgvector service container below, exactly as they do locally on the
-#   Docker container from docker-compose.yml;
-# - the AI assistant runs on its offline mock provider (no Gemini key);
-# - the build gets placeholder values, because `next build` never connects to
-#   the database (every API route is rendered on request).
+# - the migrations, integration tests and AI eval run against a real
+#   PostgreSQL 16 + pgvector service container (the same image as
+#   docker-compose.yml);
+# - the AI assistant runs on its offline, deterministic mock provider
+#   (AI_PROVIDER=mock): no Gemini key, no network calls, no cost;
+# - AUTH_SECRET is a placeholder that exists only for this run.
 
 name: CI
 
@@ -26,11 +26,10 @@ concurrency:
 
 jobs:
   test:
-    name: Typecheck, test and build
+    name: Typecheck, test, AI eval gate and build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
-    # Same image as docker-compose.yml: PostgreSQL 16 with pgvector.
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -46,6 +45,16 @@ jobs:
           --health-timeout 5s
           --health-retries 10
 
+    env:
+      # The database the migrations are applied to and the smoke test reads.
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+      # The server on which the integration tests and the AI eval create and
+      # drop their own throwaway databases.
+      TEST_DATABASE_ADMIN_URL: postgresql://ci:ci@localhost:5432/ci
+      AUTH_SECRET: ci-placeholder-not-a-real-secret-0123456789abcdef
+      AI_PROVIDER: mock
+      NEXT_TELEMETRY_DISABLED: 1
+
     steps:
       - name: Check out the code
         uses: actions/checkout@v5
@@ -56,24 +65,60 @@ jobs:
           node-version: 24
           cache: npm
 
-      # `npm ci` installs exactly what package-lock.json lists and also runs
-      # `prisma generate` (the postinstall script).
       - name: Install dependencies
         run: npm ci
 
+      # Also run by `npm ci` (postinstall); explicit so a failure is easy to spot.
+      - name: Generate the Prisma client
+        run: npx prisma generate
+
+      # Proves every migration, including `CREATE EXTENSION vector`, applies
+      # cleanly to a fresh pgvector database, exactly as on Neon.
+      - name: Apply database migrations
+        run: npx prisma migrate deploy
+
       - name: Typecheck
-        run: npm run typecheck
+        run: npx tsc --noEmit
 
       - name: Unit tests
         run: npm test
 
       - name: Integration tests
         run: npm run test:integration
-        env:
-          TEST_DATABASE_ADMIN_URL: postgresql://ci:ci@localhost:5432/ci
+
+      # The 18-case deterministic eval (RAG grounding, tool routing, RBAC,
+      # prompt injection, legal boundaries). Exits non-zero below 100 %.
+      - name: AI eval gate (offline, 18 cases)
+        run: npm run ai:eval
+
+      - name: Upload the AI eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-eval-report
+          path: |
+            .eval-report.json
+            docs/ai-eval-report.json
+          if-no-files-found: ignore
 
       - name: Build
         run: npm run build
+
+      # Starts the production build and requires GET /api/v1/health to answer
+      # 200 (database up, pgvector installed) against the migrated database.
+      - name: Smoke test the health endpoint
         env:
-          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
-          AUTH_SECRET: ci-build-placeholder-not-a-real-secret-0123456789
+          AUTH_TRUST_HOST: "true"
+        run: |
+          npm start -- -p 3000 > next-start.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/api/v1/health; then
+              echo
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Health check did not return 200 within 30 seconds."
+          cat next-start.log
+          curl -sS http://localhost:3000/api/v1/health || true
+          exit 1
