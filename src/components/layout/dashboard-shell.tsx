@@ -6,6 +6,7 @@ import NextLink from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import type { Role } from "@/generated/prisma/enums";
+import { AiAssistant } from "@/components/features/ai/ai-assistant";
 import { BrutalistLoader } from "@/components/ui/brutalist-loader";
 import { RoleBadge } from "@/components/ui/role-badge";
 import { useSignOut } from "@/hooks/use-sign-out";
@@ -91,6 +92,8 @@ export function DashboardShell({ user, children }: { user: ShellUser; children: 
           </Drawer.Dialog>
         </Drawer.Content>
       </Drawer.Backdrop>
+
+      <AiAssistant role={user.role} />
     </div>
   );
 }

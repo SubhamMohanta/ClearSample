@@ -857,7 +857,13 @@ paths:
               history: []
       responses:
         "200":
-          description: The answer. A request blocked by the provider's safety filter also returns 200, with a short refusal and `usage.status` BLOCKED.
+          description: |
+            The answer. A message blocked by ClearSample's own guardrails
+            (prompt injection, requests to change data or to declare legal
+            clearance, attempts to reach other users' data) or by the
+            provider's safety filter also returns 200, with a helpful refusal,
+            `usage.status` BLOCKED and `safety.blocked` true. No model tokens
+            are spent on a guardrail block.
           content:
             application/json:
               schema:
@@ -874,6 +880,63 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Failure" }
+
+  /api/v1/ai/chat/stream:
+    post:
+      tags: [AI]
+      summary: Ask the ClearSample assistant a question, streamed as Server-Sent Events
+      description: |
+        Public. The same assistant, limits, guardrails and usage logging as
+        `POST /api/v1/ai/chat`, answered as a `text/event-stream`. Each event
+        is an `event:` line, one `data:` line of JSON, and a blank line:
+
+        - `status`: `{ message, phase }`, e.g. "Checking guardrails...", "Calling tool: search_samples..."
+        - `tool_call`: `{ name, label, status: started | completed | failed, error? }`
+        - `delta`: `{ text, hop }`, a piece of the answer. Keep only the text of the highest `hop`.
+        - `citations`: `{ citations: [{ title, sourceType, sourceId, url?, snippet?, similarity? }] }`, ranked
+        - `done`: `{ answer, disclaimer, usage, toolCalls, safety }`. `answer` is the authoritative final text.
+        - `error`: `{ status, code, message, retryAfterSeconds? }`: 429 for a rate limit or the provider's
+          quota, 503 when the provider is overloaded, 500 otherwise. Ends the stream.
+
+        Invalid input gets a normal JSON error before the stream starts.
+        Closing the connection cancels the run; it is logged as ERROR with
+        error code CLIENT_ABORTED.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AiChatInput" }
+            example:
+              message: Find samples around 90 BPM
+              history: []
+      responses:
+        "200":
+          description: The event stream.
+          headers:
+            Cache-Control:
+              schema: { type: string, example: "no-cache, no-transform" }
+          content:
+            text/event-stream:
+              schema: { type: string }
+              example: |
+                event: status
+                data: {"message":"Checking guardrails...","phase":"guardrails"}
+
+                event: tool_call
+                data: {"name":"search_samples","label":"Searched catalogue","status":"completed"}
+
+                event: delta
+                data: {"text":"I found 1 published sample ","hop":1}
+
+                event: citations
+                data: {"citations":[{"title":"Sunday Rhodes Loop","sourceType":"SAMPLE","sourceId":"…","url":"/samples/…"}]}
+
+                event: done
+                data: {"answer":"…","disclaimer":"…","usage":{…},"toolCalls":[…],"safety":{"blocked":false,"responseAdjusted":false}}
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "413": { description: The request body is too large. }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
 
 security:
   - sessionCookie: []
@@ -1373,3 +1436,14 @@ components:
             totalTokens: { type: integer }
             latencyMs: { type: integer }
             status: { type: string, enum: [SUCCESS, BLOCKED, RATE_LIMITED, ERROR] }
+        safety:
+          type: object
+          required: [blocked, responseAdjusted]
+          properties:
+            blocked: { type: boolean, description: The guardrails refused the message before any model call. }
+            category:
+              type: string
+              enum: [INSTRUCTION_OVERRIDE, PROMPT_EXFILTRATION, IMPERSONATION, UNAUTHORIZED_ACTION, LEGAL_DECLARATION, FABRICATION_REQUEST, INPUT_TOO_LONG, EMPTY_INPUT]
+            responseAdjusted:
+              type: boolean
+              description: A sentence claiming a data change or legal clearance was removed from the answer.

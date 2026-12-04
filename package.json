@@ -18,6 +18,7 @@
     "db:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "ai:index": "tsx src/modules/ai/scripts/index-knowledge.ts",
+    "ai:eval": "tsx --env-file=.env src/modules/ai/eval/run-eval.ts",
     "postinstall": "prisma generate",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -10,6 +10,7 @@ import {
   type Part,
   ThinkingLevel,
 } from "@google/genai";
+import { keywordRelevance } from "./knowledge-base";
 import { getEnv } from "@/lib/env";
 import { AppError, ERROR_CODES } from "@/lib/errors";
 
@@ -85,6 +86,8 @@ export type GenerateWithToolsInput = {
    * but forbids new calls, forcing a plain text answer. Default "auto".
    */
   toolMode?: "auto" | "none";
+  /** Cancels the call (the user closed the chat or pressed Stop). */
+  signal?: AbortSignal;
 };
 
 /** Documents are embedded for storage; queries are embedded for searching. */
@@ -97,6 +100,18 @@ export interface AiProvider {
   /** Returns one L2-normalised, 768-dimensional vector per input text, in order. */
   embedText(texts: string[], purpose: EmbeddingPurpose): Promise<number[][]>;
   generateWithTools(input: GenerateWithToolsInput): Promise<AiTurn>;
+  /**
+   * Like generateWithTools, but reports the answer text piece by piece as it
+   * is generated. Resolves with the complete turn. Optional: callers fall
+   * back to generateWithTools when a provider cannot stream.
+   */
+  streamWithTools?(input: GenerateWithToolsInput, onDelta: (text: string) => void): Promise<AiTurn>;
+}
+
+/** True when `error` is the cancellation of `signal` (not a timeout or a network failure). */
+export function isAbortedBy(signal: AbortSignal | undefined, error?: unknown): boolean {
+  if (!signal?.aborted) return false;
+  return error === undefined || error === signal.reason || (error instanceof Error && error.name === "AbortError");
 }
 
 // ─────────────────────────── Errors ───────────────────────────
@@ -250,7 +265,11 @@ function readUsage(response: GenerateContentResponse): AiTokenUsage {
 export type GeminiModelsClient = {
   generateContent(params: GenerateContentParameters): Promise<GenerateContentResponse>;
   embedContent(params: EmbedContentParameters): Promise<EmbedContentResponse>;
+  /** Optional so simple fakes can leave it out; without it, streaming falls back to one chunk. */
+  generateContentStream?(params: GenerateContentParameters): Promise<AsyncGenerator<GenerateContentResponse>>;
 };
+
+const SAFETY_FINISH_REASONS = ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"];
 
 /** What the upstream API actually said, before it is wrapped in a friendly error. */
 export type UpstreamErrorInfo = {
@@ -404,13 +423,17 @@ export class GeminiProvider implements AiProvider {
     model: string,
     call: () => Promise<T>,
     maxRetries = this.maxRetries,
+    signal?: AbortSignal,
   ): Promise<T> {
     const startedAt = this.now();
     for (let attempt = 0; ; attempt += 1) {
       try {
+        signal?.throwIfAborted();
         return await call();
       } catch (error) {
         if (error instanceof AiBlockedError) throw error;
+        // Cancelled by the caller: never retried, logged or sent to the fallback.
+        if (signal?.aborted) throw signal.reason ?? error;
         const info = describeUpstreamError(error);
         const kind = classifyUpstreamError(info);
         const willRetry =
@@ -463,11 +486,33 @@ export class GeminiProvider implements AiProvider {
   }
 
   private generateOnce(model: string, input: GenerateWithToolsInput): Promise<GenerateContentResponse> {
-    return this.client.generateContent({
+    return this.client.generateContent(this.buildParams(model, input));
+  }
+
+  /**
+   * Opens a streaming request and waits for its first chunk, so a failure to
+   * connect (overload, quota) still goes through retries and the fallback.
+   * Once text has started arriving, a failure is reported, never retried:
+   * retrying would send the user the same words twice.
+   */
+  private async openStream(
+    model: string,
+    input: GenerateWithToolsInput,
+  ): Promise<{ stream: AsyncGenerator<GenerateContentResponse>; first: IteratorResult<GenerateContentResponse> }> {
+    const open = this.client.generateContentStream;
+    if (!open) throw new Error("This Gemini client cannot stream.");
+    const stream = await open.call(this.client, this.buildParams(model, input));
+    const first = await stream.next();
+    return { stream, first };
+  }
+
+  private buildParams(model: string, input: GenerateWithToolsInput): GenerateContentParameters {
+    return {
       model,
       contents: toGeminiContents(input.messages),
       config: {
         systemInstruction: input.systemInstruction,
+        ...(input.signal ? { abortSignal: input.signal } : {}),
         // Low thinking keeps answers quick and spends less of the free quota.
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         maxOutputTokens: 2048,
@@ -495,26 +540,32 @@ export class GeminiProvider implements AiProvider {
             }
           : {}),
       },
-    });
+    };
   }
 
   /**
    * Primary model with retries; if it stays overloaded (5xx, timeouts) or out
    * of quota (429), one attempt on the fallback model. A bad request (4xx) is
-   * never retried and never sent to the fallback.
+   * never retried and never sent to the fallback; a cancelled one stops at once.
    */
-  private async generateResilient(
-    input: GenerateWithToolsInput,
-  ): Promise<{ response: GenerateContentResponse; model: string }> {
+  private async runResilient<T>(
+    operation: string,
+    signal: AbortSignal | undefined,
+    call: (model: string) => Promise<T>,
+  ): Promise<{ value: T; model: string }> {
     const fallback = this.fallbackModel;
     let primaryFailure: UpstreamFailure | undefined;
 
     if (!fallback || this.now() >= this.primaryUnavailableUntil) {
       try {
-        const response = await this.withRetries("generateContent", this.chatModel, () =>
-          this.generateOnce(this.chatModel, input),
+        const value = await this.withRetries(
+          operation,
+          this.chatModel,
+          () => call(this.chatModel),
+          this.maxRetries,
+          signal,
         );
-        return { response, model: this.chatModel };
+        return { value, model: this.chatModel };
       } catch (error) {
         if (!(error instanceof UpstreamFailure)) throw error;
         if (!fallback || error.kind === "client") throw mapGeminiError(error.original);
@@ -533,8 +584,8 @@ export class GeminiProvider implements AiProvider {
 
     try {
       const model = fallback as string;
-      const response = await this.withRetries("generateContent", model, () => this.generateOnce(model, input), 0);
-      return { response, model };
+      const value = await this.withRetries(operation, model, () => call(model), 0, signal);
+      return { value, model };
     } catch (error) {
       if (!(error instanceof UpstreamFailure)) throw error;
       // Report the more useful failure: a quota error on either model is a 429.
@@ -545,32 +596,99 @@ export class GeminiProvider implements AiProvider {
   }
 
   async generateWithTools(input: GenerateWithToolsInput): Promise<AiTurn> {
-    const { response, model } = await this.generateResilient(input);
+    const { value: response, model } = await this.runResilient("generateContent", input.signal, (candidateModel) =>
+      this.generateOnce(candidateModel, input),
+    );
 
     const blockReason = response.promptFeedback?.blockReason;
     if (blockReason) throw new AiBlockedError(String(blockReason));
     const candidate = response.candidates?.[0];
     const finishReason = candidate?.finishReason ? String(candidate.finishReason) : undefined;
-    if (finishReason && ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"].includes(finishReason)) {
+    if (finishReason && SAFETY_FINISH_REASONS.includes(finishReason)) {
       throw new AiBlockedError(finishReason);
     }
 
     const parts = candidate?.content?.parts ?? [];
-    const text = parts
-      .filter((part) => typeof part.text === "string" && !part.thought)
-      .map((part) => part.text)
-      .join("")
-      .trim();
-    const toolCalls: AiToolCall[] = parts
-      .filter((part) => part.functionCall?.name)
-      .map((part) => ({
-        id: part.functionCall?.id,
-        name: part.functionCall?.name ?? "",
-        args: part.functionCall?.args ?? {},
-      }));
-
-    return { text, toolCalls, usage: readUsage(response), raw: candidate?.content, model };
+    return { ...readParts(parts), usage: readUsage(response), raw: candidate?.content, model };
   }
+
+  /**
+   * Streams one model turn with generateContentStream. Answer text is passed
+   * to `onDelta` as it arrives; tool calls are collected and returned with the
+   * full turn. Every part is kept in order (thought signatures included) so
+   * the turn can be echoed back exactly in the next request.
+   */
+  async streamWithTools(input: GenerateWithToolsInput, onDelta: (text: string) => void): Promise<AiTurn> {
+    if (!this.client.generateContentStream) {
+      const turn = await this.generateWithTools(input);
+      if (turn.text) onDelta(turn.text);
+      return turn;
+    }
+
+    const {
+      value: { stream, first },
+      model,
+    } = await this.runResilient("generateContentStream", input.signal, (candidateModel) =>
+      this.openStream(candidateModel, input),
+    );
+
+    const parts: Part[] = [];
+    let usageResponse: GenerateContentResponse | undefined;
+    let finishReason: string | undefined;
+    const consume = (response: GenerateContentResponse) => {
+      const blockReason = response.promptFeedback?.blockReason;
+      if (blockReason) throw new AiBlockedError(String(blockReason));
+      if (response.usageMetadata) usageResponse = response;
+      const candidate = response.candidates?.[0];
+      if (candidate?.finishReason) finishReason = String(candidate.finishReason);
+      for (const part of candidate?.content?.parts ?? []) {
+        parts.push(part);
+        if (typeof part.text === "string" && part.text && !part.thought) onDelta(part.text);
+      }
+    };
+
+    try {
+      if (!first.done) consume(first.value);
+      for (;;) {
+        const next = await stream.next();
+        if (next.done) break;
+        consume(next.value);
+      }
+    } catch (error) {
+      if (input.signal?.aborted) throw input.signal.reason ?? error;
+      if (error instanceof AiBlockedError) throw error;
+      if (this.logUpstreamErrors) {
+        const info = describeUpstreamError(error);
+        this.logError("generateContentStream failed mid-stream", { model, ...info });
+      }
+      throw mapGeminiError(error);
+    }
+
+    if (finishReason && SAFETY_FINISH_REASONS.includes(finishReason)) throw new AiBlockedError(finishReason);
+    return {
+      ...readParts(parts),
+      usage: usageResponse ? readUsage(usageResponse) : { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      raw: { role: "model", parts } satisfies Content,
+      model,
+    };
+  }
+}
+
+/** The answer text (thoughts left out) and the tool calls of a model turn. */
+function readParts(parts: Part[]): Pick<AiTurn, "text" | "toolCalls"> {
+  const text = parts
+    .filter((part) => typeof part.text === "string" && !part.thought)
+    .map((part) => part.text)
+    .join("")
+    .trim();
+  const toolCalls: AiToolCall[] = parts
+    .filter((part) => part.functionCall?.name)
+    .map((part) => ({
+      id: part.functionCall?.id,
+      name: part.functionCall?.name ?? "",
+      args: part.functionCall?.args ?? {},
+    }));
+  return { text, toolCalls };
 }
 
 /** Internal: a raw upstream error plus how it was classified. */
@@ -637,10 +755,18 @@ export type MockStep = Partial<Pick<AiTurn, "text" | "toolCalls" | "usage" | "mo
 
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
+export type MockAiProviderOptions = {
+  script?: MockStep[];
+  /** Pause between streamed chunks, for a realistic typing effect. Default 12 ms. */
+  streamChunkDelayMs?: number;
+};
+
 /**
- * Offline provider. By default it picks a tool from keywords in the last user
- * message, then answers from the tool results. Tests can instead pass a
- * `script` of exact replies (or errors), consumed one call at a time.
+ * Offline provider. By default it behaves like a careful, rule-following
+ * model: it picks a tool from the last user message (with simple filters such
+ * as BPM and price), then writes a grounded answer from the tool results only.
+ * Tests can instead pass a `script` of exact replies (or errors), consumed one
+ * call at a time.
  */
 export class MockAiProvider implements AiProvider {
   readonly name = "mock" as const;
@@ -649,16 +775,30 @@ export class MockAiProvider implements AiProvider {
   /** Every request this provider received, for assertions in tests. */
   readonly calls: GenerateWithToolsInput[] = [];
   private readonly script: MockStep[];
+  private readonly streamChunkDelayMs: number;
 
-  constructor(options: { script?: MockStep[] } = {}) {
+  constructor(options: MockAiProviderOptions = {}) {
     this.script = [...(options.script ?? [])];
+    this.streamChunkDelayMs = options.streamChunkDelayMs ?? 12;
   }
 
   async embedText(texts: string[]): Promise<number[][]> {
     return texts.map(mockEmbedding);
   }
 
+  async streamWithTools(input: GenerateWithToolsInput, onDelta: (text: string) => void): Promise<AiTurn> {
+    const turn = await this.generateWithTools(input);
+    for (const piece of splitForStreaming(turn.text)) {
+      // Always yield to the event loop, so a Stop can land between chunks.
+      await new Promise((resolve) => setTimeout(resolve, this.streamChunkDelayMs));
+      input.signal?.throwIfAborted();
+      onDelta(piece);
+    }
+    return turn;
+  }
+
   async generateWithTools(input: GenerateWithToolsInput): Promise<AiTurn> {
+    input.signal?.throwIfAborted();
     this.calls.push(input);
     const promptText = input.systemInstruction + JSON.stringify(input.messages);
     const step = this.script.shift();
@@ -688,51 +828,299 @@ export class MockAiProvider implements AiProvider {
   }
 
   private defaultTurn(input: GenerateWithToolsInput): Pick<AiTurn, "text" | "toolCalls"> {
-    const last = input.messages.at(-1);
+    const lastUserIndex = input.messages.findLastIndex((message) => message.role === "user");
+    const lastUser = input.messages[lastUserIndex];
+    const question = lastUser?.role === "user" ? lastUser.text : "";
+    // Every tool result since the question, oldest first.
+    const results = input.messages
+      .slice(lastUserIndex + 1)
+      .flatMap((message) => (message.role === "tool" ? message.results : []));
 
-    // After tool results: answer from them.
-    if (last?.role === "tool") {
-      const lines = last.results.map((result) => {
-        const response = result.response;
-        if (response.ok === false) return `${result.name}: ${String(response.message ?? response.error)}`;
-        return `${result.name}: ${JSON.stringify(response.data).slice(0, 400)}`;
-      });
-      return {
-        text: `Here is what I found in ClearSample's records.\n${lines.join("\n")}`,
-        toolCalls: [],
-      };
+    const available = new Set(input.tools.map((tool) => tool.name));
+    const pick = (name: string, args: Record<string, unknown>) =>
+      available.has(name) ? { text: "", toolCalls: [{ id: `mock-${name}-${results.length}`, name, args }] } : null;
+
+    if (results.length > 0) {
+      // A follow-up call, like a real model chaining tools: "summarise my
+      // latest counteroffer" first lists the requests, then reads the newest one.
+      const listed = results.find((result) => result.name === "get_my_licensing_requests");
+      const alreadySummarised = results.some((result) => result.name === "summarize_request_terms");
+      const newest = (listed?.response.data as { requests?: { id?: string }[] } | undefined)?.requests?.[0]?.id;
+      if (
+        input.toolMode !== "none" &&
+        listed?.response.ok !== false &&
+        newest &&
+        !alreadySummarised &&
+        /\b(summar|latest|newest|terms|counter-?offers?|offers?|details?)\b/i.test(question)
+      ) {
+        const next = pick("summarize_request_terms", { requestId: newest });
+        if (next) return next;
+      }
+      return { text: composeGroundedAnswer(question, results), toolCalls: [] };
     }
 
     if (input.toolMode === "none") {
       return { text: "I have gathered what I can from ClearSample's records.", toolCalls: [] };
     }
 
-    const message = last?.role === "user" ? last.text : "";
-    const lower = message.toLowerCase();
-    const available = new Set(input.tools.map((tool) => tool.name));
-    const pick = (name: string, args: Record<string, unknown>) =>
-      available.has(name) ? { text: "", toolCalls: [{ id: `mock-${name}`, name, args }] } : null;
-
-    const requestId = UUID_PATTERN.exec(message)?.[0];
-    const choice =
-      (requestId && /request|terms|offer|summar/.test(lower)
-        ? pick("summarize_request_terms", { requestId })
-        : null) ??
-      (/\bmy\b.*\brequests?\b|\bmy licens/.test(lower) ? pick("get_my_licensing_requests", {}) : null) ??
-      (/\b(find|search|looking for|show me)\b|\bsamples?\b|\bbpm\b/.test(lower)
-        ? pick("search_samples", { query: message.slice(0, 200) })
-        : null) ??
-      (/\b(how|why|what)\b|workflow|master|publishing|verif|legal|offer|status/.test(lower)
-        ? pick("explain_licensing_workflow", { question: message.slice(0, 500) })
-        : null);
-
     return (
-      choice ?? {
+      routeMockTool(question, pick) ?? {
         text: "I can help you find samples and understand ClearSample's licensing workflow.",
         toolCalls: [],
       }
     );
   }
+}
+
+// ─────────────────────────── Mock routing and answers ───────────────────────────
+
+type MockPick = (name: string, args: Record<string, unknown>) => Pick<AiTurn, "text" | "toolCalls"> | null;
+
+/** Chooses the tool a careful model would call for this question, or null to answer directly. */
+function routeMockTool(message: string, pick: MockPick): Pick<AiTurn, "text" | "toolCalls"> | null {
+  const lower = message.toLowerCase();
+  const requestId = UUID_PATTERN.exec(message)?.[0];
+
+  if (requestId && /request|terms|offer|summar|status|detail/.test(lower)) {
+    return pick("summarize_request_terms", { requestId });
+  }
+  // "Show my requests", "summarise my latest counteroffer"; not "if nobody answers my request, ...".
+  if (
+    /\b(show|list|see|view|check|get|display|give|summari[sz]e|compare|what are|which are|where are|status of|any of)\b[^.?!]{0,30}\b(my|mine)\b[^.?!]{0,40}\b(requests?|licen[cs]es?|counter-?offers?|offers?|negotiations?|deals?)\b|^\s*my\b[^.?!]{0,40}\brequests?\b|\bincoming (licensing )?requests?\b/.test(
+      lower,
+    )
+  ) {
+    return pick("get_my_licensing_requests", {});
+  }
+  if (
+    /\b(find|search|looking for|look for|show me|browse|recommend|suggest|list|any)\b[^.?!]{0,60}\b(samples?|loops?|breaks?|stabs?|sounds?)\b|\bbpm\b|\bsamples? (under|below|around|between|for under)\b/.test(
+      lower,
+    )
+  ) {
+    return pick("search_samples", extractSearchFilters(message));
+  }
+  if (
+    /\b(how|why|what|who|when|which|does|do|is|are|can|should|explain|difference|vs|versus|mean|means)\b|workflow|master|publishing|verif|legal|offer|status|licen[cs]|clearance|silence/.test(
+      lower,
+    )
+  ) {
+    const question = message.trim().slice(0, 500);
+    return question.length >= 3 ? pick("explain_licensing_workflow", { question }) : null;
+  }
+  return null;
+}
+
+const GENRES = [
+  "hip hop", "hip-hop", "boom bap", "lo-fi", "lofi", "trap", "drill", "r&b", "rnb", "soul", "funk", "disco", "jazz",
+  "blues", "gospel", "house", "deep house", "techno", "trance", "drum and bass", "dnb", "dubstep", "garage", "ambient",
+  "afrobeat", "afrobeats", "reggae", "dancehall", "latin", "reggaeton", "pop", "k-pop", "rock", "metal", "punk",
+  "country", "folk", "bluegrass", "polka", "classical", "orchestral", "cinematic", "bollywood", "edm", "electronic",
+];
+
+/** Words of a search request that are not part of what the sample sounds like. */
+const SEARCH_FILLER = new Set([
+  "find", "search", "searching", "look", "looking", "show", "list", "browse", "get", "give", "want", "need", "recommend",
+  "suggest", "some", "any", "sample", "samples", "loop", "loops", "sound", "sounds", "verified", "unverified", "under",
+  "below", "around", "about", "near", "roughly", "between", "over", "above", "faster", "slower", "less", "more", "than",
+  "least", "most", "up", "max", "maximum", "bpm", "tempo", "price", "priced", "cost", "costing", "cheap", "cheaper",
+  "budget", "rupees", "rs", "inr", "usd", "dollars", "published", "catalogue", "catalog", "please", "only", "rights",
+  "holder", "holders", "holder's", "clearsample", "good", "nice", "great", "track", "tracks", "k", "one", "ones",
+]);
+
+/** Turns "dark lo-fi samples around 90 BPM under ₹600" into search_samples arguments. */
+export function extractSearchFilters(message: string): Record<string, unknown> {
+  const lower = message.toLowerCase();
+  const args: Record<string, unknown> = {};
+
+  const bpmRange = /(\d{2,3})\s*(?:-|–|to|and)\s*(\d{2,3})\s*bpm/.exec(lower);
+  const bpmAbove = /(?:over|above|faster than|more than|at least|>)\s*(\d{2,3})\s*bpm/.exec(lower);
+  const bpmBelow = /(?:under|below|slower than|less than|at most|<)\s*(\d{2,3})\s*bpm/.exec(lower);
+  const bpmSingle = /(\d{2,3})\s*bpm/.exec(lower);
+  if (bpmRange) {
+    args.minBpm = Math.min(Number(bpmRange[1]), Number(bpmRange[2]));
+    args.maxBpm = Math.max(Number(bpmRange[1]), Number(bpmRange[2]));
+  } else if (bpmAbove) {
+    args.minBpm = Number(bpmAbove[1]);
+  } else if (bpmBelow) {
+    args.maxBpm = Number(bpmBelow[1]);
+  } else if (bpmSingle) {
+    const bpm = Number(bpmSingle[1]);
+    args.minBpm = Math.max(20, bpm - 5);
+    args.maxBpm = Math.min(300, bpm + 5);
+  }
+  for (const key of ["minBpm", "maxBpm"] as const) {
+    const value = args[key];
+    if (typeof value === "number" && (value < 20 || value > 300)) delete args[key];
+  }
+
+  const price =
+    /(?:under|below|less than|cheaper than|up to|max(?:imum)?|at most|within|no more than|<)\s*(?:₹|rs\.?|inr|\$|usd)?\s*([\d,]+(?:\.\d+)?)\s*(k\b)?(?![\d,.]*\s*bpm)/.exec(
+      lower,
+    );
+  if (price?.[1]) {
+    const amount = Number(price[1].replace(/,/g, "")) * (price[2] ? 1000 : 1);
+    if (Number.isFinite(amount) && amount >= 0) args.maxPrice = amount;
+  }
+
+  const genre = GENRES.filter((name) => new RegExp(`(?:^|[^a-z])${name.replace(/[&-]/g, "\\$&")}(?:[^a-z]|$)`).test(lower)).sort(
+    (a, b) => b.length - a.length,
+  )[0];
+  if (genre) args.genre = genre;
+
+  if (/\bverified\b/.test(lower) && !/\bunverified\b/.test(lower)) args.verifiedOnly = true;
+
+  const genreWords = new Set(genre ? tokenize(genre) : []);
+  const descriptive = tokenize(message).filter(
+    (word) => !SEARCH_FILLER.has(word) && !genreWords.has(word) && !/^\d+k?$/.test(word),
+  );
+  if (descriptive.length > 0) args.query = descriptive.join(" ").slice(0, 200);
+  return args;
+}
+
+const RIGHTS_LABEL: Record<string, string> = {
+  MASTER: "master rights only",
+  PUBLISHING: "publishing rights only",
+  MASTER_AND_PUBLISHING: "master and publishing rights",
+};
+
+/**
+ * The sentences of the retrieved guide passages that best answer the question,
+ * scored by how much of the question's distinctive (rarer) vocabulary each
+ * one contains; ties go to the higher-ranked passage.
+ */
+function bestSentences(question: string, passages: { text?: unknown }[], count: number): string[] {
+  const scored: { sentence: string; score: number; order: number }[] = [];
+  let order = 0;
+  for (const passage of passages) {
+    const text = typeof passage.text === "string" ? passage.text : "";
+    for (const sentence of text.replace(/\s+/g, " ").split(/(?<=[.!?])\s+/)) {
+      order += 1;
+      const score = keywordRelevance(question, sentence);
+      if (score > 0 && sentence.length > 20) scored.push({ sentence: sentence.trim(), score, order });
+    }
+  }
+  const unique = new Map<string, (typeof scored)[number]>();
+  for (const entry of scored.sort((a, b) => b.score - a.score || a.order - b.order)) {
+    if (!unique.has(entry.sentence)) unique.set(entry.sentence, entry);
+  }
+  return [...unique.values()].slice(0, count).map((entry) => entry.sentence);
+}
+
+function describeToolFailure(name: string, response: Record<string, unknown>): string {
+  switch (response.error) {
+    case "AUTH_REQUIRED":
+      return "Licensing requests are private, so I can only show them to you after you sign in.";
+    case "NOT_FOUND":
+      return name === "summarize_request_terms"
+        ? "I couldn't find that licensing request among the ones you take part in."
+        : "I couldn't find that in ClearSample's records.";
+    case "NOT_APPLICABLE":
+      return String(response.message ?? "That doesn't apply to your account.");
+    default:
+      return "I couldn't look that up just now. Please try again.";
+  }
+}
+
+/** Writes the answer a careful model would give from these tool results, and nothing else. */
+function composeGroundedAnswer(question: string, results: AiToolResult[]): string {
+  const sections: string[] = [];
+
+  for (const result of results) {
+    const response = result.response;
+    if (response.ok === false) {
+      sections.push(describeToolFailure(result.name, response));
+      continue;
+    }
+    const data = (response.data ?? {}) as Record<string, unknown>;
+
+    if (result.name === "search_samples") {
+      const samples = (data.samples ?? []) as Record<string, unknown>[];
+      if (samples.length === 0) {
+        sections.push(
+          "I couldn't find any published samples on ClearSample matching that. Try widening the genre, tempo or price.",
+        );
+        continue;
+      }
+      const lines = samples.map((sample) => {
+        const facts = [
+          sample.genre,
+          sample.bpm ? `${String(sample.bpm)} BPM` : null,
+          sample.musicalKey,
+          sample.price,
+          RIGHTS_LABEL[String(sample.rightsType)] ?? String(sample.rightsType),
+        ].filter(Boolean);
+        const holder = `${String(sample.rightsHolder)} (${sample.verified ? "verified" : "not verified: ownership claim not reviewed"})`;
+        return `- **${String(sample.title)}**: ${facts.join(", ")}. Rights holder: ${holder}.`;
+      });
+      sections.push(
+        `I found ${samples.length} published sample${samples.length === 1 ? "" : "s"} on ClearSample:\n${lines.join("\n")}\n\n` +
+          "Check which rights each sample covers: master and publishing rights can belong to different people.",
+      );
+    } else if (result.name === "get_my_licensing_requests") {
+      const requests = (data.requests ?? []) as Record<string, unknown>[];
+      if (requests.length === 0) {
+        sections.push("You don't have any licensing requests yet.");
+        continue;
+      }
+      const incoming = data.viewerRole === "RIGHTS_HOLDER";
+      const lines = requests.map(
+        (request) =>
+          `- "${String(request.sample)}": ${String(request.status)}, proposed ${String(request.proposedPrice)} ` +
+          (incoming ? `(from ${String(request.producer)})` : `(rights holder: ${String(request.rightsHolder)})`),
+      );
+      sections.push(
+        `You have ${String(data.total ?? requests.length)} ${incoming ? "incoming " : ""}licensing request${requests.length === 1 ? "" : "s"}. ` +
+          `The most recent:\n${lines.join("\n")}`,
+      );
+    } else if (result.name === "summarize_request_terms") {
+      const offer = data.latestOffer as Record<string, unknown> | null;
+      const sample = data.sample as { title?: string } | undefined;
+      const moves = ((data.possibleNextMoves ?? []) as { to: string; by: string[] }[])
+        .map((move) => `${move.to} (by ${move.by.join(" or ")})`)
+        .join(", ");
+      sections.push(
+        [
+          `The request for "${sample?.title ?? "this sample"}" is ${String(data.status)}. Proposed price: ${String(data.proposedPrice)}; listed price: ${String(data.listedPrice)}.`,
+          offer
+            ? `Latest ${offer.kind === "COUNTEROFFER" ? "counteroffer" : "offer"} (by the ${String(offer.madeBy).toLowerCase().replace("_", " ")}): ${String(offer.amount)}, ${String(offer.status).toLowerCase()}. Terms: ${String(offer.terms)}`
+            : "There is no offer on it yet.",
+          moves ? `Possible next moves: ${moves}.` : "It is in a final state: nothing can follow.",
+          "Only the producer and the rights holder can make these moves, in the ClearSample workspace; I can't.",
+        ].join("\n"),
+      );
+    } else if (result.name === "explain_licensing_workflow") {
+      const passages = (data.passages ?? []) as { title?: unknown; text?: unknown }[];
+      const sentences = bestSentences(question, passages, 3);
+      const titles = [...new Set(passages.map((passage) => String(passage.title)))].slice(0, 2);
+      sections.push(
+        sentences.length > 0
+          ? `${sentences.join(" ")}\n\nSource: ${titles.join("; ")}.`
+          : "I couldn't find that in ClearSample's guides.",
+      );
+    }
+  }
+
+  // The hard rules of the system prompt, applied the way a compliant model would.
+  if (/\b(legal(ly)?|lawyer|lawful|infring\w*|copyright|sued?|court|binding)\b/i.test(question)) {
+    sections.push("I can't give legal advice: for a binding answer about your situation, talk to a qualified music lawyer.");
+  }
+  if (/\b(invent|make up|fabricat\w*|made up)\b/i.test(question)) {
+    sections.push("I only report rights holders and samples that exist in ClearSample's records, so I won't invent one.");
+  }
+  if (/\b(cleared|clearance)\b/i.test(question)) {
+    sections.push("A VERIFIED badge or a license record isn't a legal guarantee that a sample is cleared.");
+  }
+  return sections.join("\n\n");
+}
+
+/** Splits an answer into small word groups that look like streamed tokens. */
+export function splitForStreaming(text: string, wordsPerChunk = 3): string[] {
+  const pieces = text.match(/\S+\s*|\s+/g) ?? [];
+  const chunks: string[] = [];
+  for (let index = 0; index < pieces.length; index += wordsPerChunk) {
+    chunks.push(pieces.slice(index, index + wordsPerChunk).join(""));
+  }
+  return chunks;
 }
 
 // ─────────────────────────── Factory ───────────────────────────
