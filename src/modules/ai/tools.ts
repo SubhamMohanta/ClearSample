@@ -17,7 +17,7 @@ import { findSamples, type PublicSample } from "@/modules/samples/samples.reposi
 import { listSamplesQuerySchema } from "@/modules/samples/samples.schemas";
 import { listSamples } from "@/modules/samples/samples.service";
 import { findUserById } from "@/modules/users/users.repository";
-import { searchGuidesByKeyword } from "./knowledge-base";
+import { keywordRelevance, searchGuidesByKeyword } from "./knowledge-base";
 import { type AiProvider, type AiToolDeclaration, tokenize } from "./provider";
 import { retrieveContext, sampleToDocument, toSnippet } from "./rag.service";
 
@@ -113,6 +113,8 @@ const searchSamplesSchema = z
     mood: z.string().trim().min(1).max(50).optional(),
     /** In major currency units (499 means ₹499), as people say prices. */
     maxPrice: z.number().min(0).max(10_000_000).optional(),
+    /** Only samples whose rights holder an admin has verified. */
+    verifiedOnly: z.boolean().optional(),
     limit: z.number().int().min(1).max(10).optional(),
   })
   .refine(
@@ -142,6 +144,7 @@ function matchesFilters(sample: PublicSample, filters: SampleFilters): boolean {
     return false;
   }
   if (filters.mood && !sample.mood?.toLowerCase().includes(filters.mood.toLowerCase())) return false;
+  if (filters.verifiedOnly && sample.rightsHolder.verificationStatus !== "VERIFIED") return false;
   return true;
 }
 
@@ -188,6 +191,10 @@ const searchSamples = defineTool({
         musicalKey: { type: "string", description: "Musical key, e.g. C minor or F#m." },
         mood: { type: "string", description: "Mood word, e.g. dark, uplifting, chill." },
         maxPrice: { type: "number", description: "Highest listed price in rupees (major units)." },
+        verifiedOnly: {
+          type: "boolean",
+          description: "true to return only samples whose rights holder has been verified by an admin.",
+        },
         limit: { type: "integer", description: "How many results, 1 to 10. Default 5." },
       },
     },
@@ -367,7 +374,18 @@ const explainWorkflow = defineTool({
     },
   },
   async run(args, _ctx, deps) {
-    const chunks = await retrieveContext(args.question, { sourceType: "GUIDE", topK: 4 }, deps);
+    // Hybrid retrieval: the closest chunks by meaning, re-ranked with the
+    // question's rarer keywords, best four kept.
+    const candidates = await retrieveContext(args.question, { sourceType: "GUIDE", topK: 8 }, deps);
+    const chunks = candidates
+      .map((chunk, index) => ({
+        chunk,
+        index,
+        score: 0.5 * chunk.similarity + 0.5 * keywordRelevance(args.question, `${chunk.title} ${chunk.content}`),
+      }))
+      .sort((a, b) => b.score - a.score || a.index - b.index)
+      .slice(0, 4)
+      .map(({ chunk }) => chunk);
     const passages =
       chunks.length > 0
         ? chunks.map((chunk) => ({

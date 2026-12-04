@@ -21,6 +21,8 @@ src/generated/
 # Test and tooling output
 coverage/
 *.tsbuildinfo
+# Full AI eval report (timings, tokens, answers); the stable summary lives in docs/.
+.eval-report.json
 
 # Local MCP server config (uses Windows-specific commands)
 .mcp.json

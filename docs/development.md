@@ -95,6 +95,7 @@ admins.
 | `npm run typecheck`        | Type-check without building                               |
 | `docker compose up -d`     | Start the local PostgreSQL + pgvector server              |
 | `npm run ai:index`         | Build or refresh the AI assistant's vector index          |
+| `npm run ai:eval`          | Score the AI assistant on 18 cases (needs Docker)         |
 | `npm run db:migrate`       | Create and apply a migration after editing the schema     |
 | `npm run db:deploy`        | Apply existing migrations                                 |
 | `npm run db:seed`          | Insert development data                                   |
@@ -205,6 +206,50 @@ Add `-b jar.txt` (see above) to ask as a signed-in user, for example
 `{"message":"Show my licensing requests"}`. Limits: 10 messages per minute
 and 200 per day per user (per IP address for guests); a 429 also comes back
 when Gemini's free quota is used up.
+
+### Streaming and the chat drawer
+
+`POST /api/v1/ai/chat/stream` takes the same body and answers with
+Server-Sent Events: `status`, `tool_call`, `delta` (answer text), `citations`,
+`done` (final answer, disclaimer, usage) or `error` (429 or 503). Closing the
+connection cancels the run; it is logged as `ERROR` / `CLIENT_ABORTED`.
+
+```bash
+curl -N -X POST http://localhost:3000/api/v1/ai/chat/stream \
+  -H "content-type: application/json" \
+  -d '{"message":"Find soul samples around 90 BPM"}'
+```
+
+The "Ask AI" button on public pages and in every workspace opens a drawer
+that uses this endpoint (`src/components/features/ai/`).
+
+### Guardrails
+
+`src/modules/ai/guardrails.ts` checks every message before the model sees it.
+Prompt injection, requests for the system prompt, impersonation, requests to
+change data ("approve this request") or to declare a sample legally cleared
+are refused with an explanation, without calling the model, and logged as
+`BLOCKED` / `GUARDRAIL_BLOCKED` with zero tokens. Answers are checked too: a
+sentence that claims the assistant changed data or that a sample is legally
+cleared is removed, and the non-legal-advice disclaimer is always attached.
+
+### Evaluation
+
+```bash
+npm run ai:eval              # offline mock: deterministic, free, must pass 18/18
+npm run ai:eval -- --live    # real Gemini (needs GEMINI_API_KEY), 2.5 s between cases
+```
+
+Each run creates a throwaway database on the Docker server, seeds a small
+known world, indexes it, runs the 18 cases in `src/modules/ai/eval/cases.ts`
+(RAG, discovery, role-based access, prompt injection, legal boundaries)
+through the real pipeline, prints a scorecard and drops the database. The
+offline run checks the pipeline (guardrails, tools, access rules, retrieval,
+logging); the live run measures the real model. The full report goes to
+`.eval-report.json` (not committed), a stable summary to
+`docs/ai-eval-report.json` (`docs/ai-eval-report.live.json` for `--live`).
+The process exits with code 1 below the threshold (`--threshold=0.9`; default
+100% offline, 80% live).
 
 ## Using a different PostgreSQL
 

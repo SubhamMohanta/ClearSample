@@ -4,6 +4,7 @@ import { Toast } from "@heroui/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
 import type { ReactNode } from "react";
+import { AiAssistantProvider } from "@/components/features/ai/ai-assistant-provider";
 import { getQueryClient } from "@/lib/query-client";
 
 /**
@@ -16,6 +17,9 @@ import { getQueryClient } from "@/lib/query-client";
  *   followed so the product looks the same for everyone until they choose.
  * - QueryClientProvider: the TanStack Query cache for API data.
  * - Toast.Provider: the region where `toast(...)` notifications appear.
+ * - AiAssistantProvider: the AI assistant's open state and conversation, kept
+ *   here so they survive moving between public pages and a workspace. The
+ *   assistant's button and panel are rendered by those layouts.
  *
  * HeroUI v3 itself needs no provider.
  */
@@ -31,7 +35,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
       disableTransitionOnChange
     >
       <QueryClientProvider client={queryClient}>
-        {children}
+        <AiAssistantProvider>{children}</AiAssistantProvider>
         <Toast.Provider placement="bottom end" />
       </QueryClientProvider>
     </ThemeProvider>

@@ -173,6 +173,60 @@ function overlapTail(text: string, size: number): string {
   return firstSpace === -1 ? "" : slice.slice(firstSpace).trim();
 }
 
+// ─────────────────────────── Keyword relevance ───────────────────────────
+
+const KEYWORD_STOP_WORDS = new Set([
+  "the", "and", "for", "are", "can", "does", "how", "what", "when", "which", "who", "why", "with", "that", "this",
+  "from", "into", "your", "you", "its", "has", "have", "was", "were", "will", "would", "should", "could", "about",
+  "there", "their", "they", "them", "than", "then", "also", "only", "any", "all", "not", "but", "our", "out", "get",
+]);
+
+/** Lower-case word stems: short words as they are, longer ones cut to 6 letters ("approved" ~ "approval"). */
+function keywordTerms(text: string): Set<string> {
+  const terms = new Set<string>();
+  for (const word of text.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? []) {
+    if (!KEYWORD_STOP_WORDS.has(word)) terms.add(word.length > 6 ? word.slice(0, 6) : word);
+  }
+  return terms;
+}
+
+let guideTermIdf: Map<string, number> | undefined;
+
+/** Inverse document frequency of every term over the guide chunks: rare words weigh more. */
+function getGuideTermIdf(): Map<string, number> {
+  if (guideTermIdf) return guideTermIdf;
+  const documents = GUIDE_DOCUMENTS.flatMap((guide) =>
+    chunkText(guide.content).map((chunk) => keywordTerms(`${guide.title} ${chunk.content}`)),
+  );
+  const frequency = new Map<string, number>();
+  for (const terms of documents) for (const term of terms) frequency.set(term, (frequency.get(term) ?? 0) + 1);
+  guideTermIdf = new Map(
+    [...frequency].map(([term, count]) => [term, Math.log(1 + documents.length / count)]),
+  );
+  return guideTermIdf;
+}
+
+/**
+ * How much of the question's distinctive vocabulary a passage contains, from
+ * 0 to 1, weighted by how rare each word is across the guides. Used next to
+ * vector similarity (hybrid retrieval), so a passage that shares the rare,
+ * specific words of a question ("silence", "PENDING") outranks one that only
+ * shares common ones ("licensing request").
+ */
+export function keywordRelevance(question: string, passage: string): number {
+  const idf = getGuideTermIdf();
+  const passageTerms = keywordTerms(passage);
+  let matched = 0;
+  let possible = 0;
+  for (const term of keywordTerms(question)) {
+    const weight = idf.get(term);
+    if (weight === undefined) continue; // Not in any guide: no evidence either way.
+    possible += weight;
+    if (passageTerms.has(term)) matched += weight;
+  }
+  return possible === 0 ? 0 : matched / possible;
+}
+
 /** Keyword fallback over the guides, used when the vector index is empty. */
 export function searchGuidesByKeyword(
   query: string,

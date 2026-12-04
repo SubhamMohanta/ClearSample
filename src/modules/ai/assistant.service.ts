@@ -6,6 +6,13 @@ import { getPrisma } from "@/lib/prisma";
 import { createRateLimiter } from "@/lib/rate-limit";
 import type { AuthUser } from "@/modules/auth/session";
 import {
+  AI_DISCLAIMER,
+  checkPromptGuardrails,
+  checkResponseBoundaries,
+  isSafeHistoryText,
+  sanitizeUserText,
+} from "./guardrails";
+import {
   type AiMessage,
   type AiProvider,
   AiBlockedError,
@@ -14,27 +21,40 @@ import {
   type AiTokenUsage,
   type AiToolResult,
   getAiProvider,
+  type GenerateWithToolsInput,
 } from "./provider";
+import {
+  type AssistantStreamEvent,
+  type StreamCitation,
+  type StreamSafety,
+  toolActivityLabel,
+} from "./stream-events";
 import {
   type Citation,
   executeTool,
   getToolDeclarations,
+  TOOL_NAMES,
   type ToolContext,
   type ToolErrorCode,
 } from "./tools";
 
+export { AI_DISCLAIMER };
+
 /**
  * The ClearSample assistant: one question in, one grounded answer out.
  *
- * Flow: rate limit -> model call -> (tool calls -> model call) x up to 3 ->
- * answer. Every request, including refused and failed ones, writes one
- * AiUsageLog row with the token counts and latency (never the prompt text).
+ * Flow: rate limit -> pre-flight guardrails -> model call -> (tool calls ->
+ * model call) x up to 3 -> response boundary check -> answer.
+ *
+ * `runAssistant` is the single implementation. It reports its progress as
+ * events (status, tool_call, delta, citations, done) to an optional sink,
+ * which is how POST /api/v1/ai/chat/stream streams; POST /api/v1/ai/chat
+ * calls it without a sink through `chatWithAssistant`.
+ *
+ * Every request, including blocked, refused, failed and cancelled ones,
+ * writes exactly one AiUsageLog row with the token counts and latency (never
+ * the prompt text).
  */
-
-/** Shown with every answer. */
-export const AI_DISCLAIMER =
-  "ClearSample's assistant gives discovery and workflow guidance, not legal advice. " +
-  "It cannot approve, reject or change licensing requests, and it does not confirm who owns any rights.";
 
 /** Rounds of tool calls before the model must answer. Protects the free-tier quota. */
 export const MAX_TOOL_HOPS = 3;
@@ -69,7 +89,7 @@ export const chatRequestSchema = z.strictObject({
 
 export type ChatRequest = z.infer<typeof chatRequestSchema>;
 
-export type ToolCallSummary = { name: string; ok: boolean; error?: ToolErrorCode };
+export type ToolCallSummary = { name: string; ok: boolean; error?: ToolErrorCode | "SKIPPED" };
 
 export type ChatResponse = {
   answer: string;
@@ -82,6 +102,7 @@ export type ChatResponse = {
     latencyMs: number;
     status: AiUsageStatus;
   };
+  safety: StreamSafety;
 };
 
 // ─────────────────────────── System prompt ───────────────────────────
@@ -149,7 +170,7 @@ export async function recordAiUsage(entry: UsageEntry): Promise<void> {
   }
 }
 
-// ─────────────────────────── Chat ───────────────────────────
+// ─────────────────────────── Helpers ───────────────────────────
 
 export type ChatCaller = {
   /** The signed-in, active user, or null for a guest. */
@@ -170,26 +191,89 @@ function enforceChatRateLimit(key: string): void {
   }
 }
 
+/**
+ * Turns the client's history into model messages. The history comes from the
+ * browser, so it gets the same cleaning and checks as a new message: a turn
+ * that would be blocked now is dropped, together with the answer to it.
+ */
 function toHistoryMessages(history: ChatRequest["history"]): AiMessage[] {
-  const messages: AiMessage[] = history.map((turn) =>
-    turn.role === "user" ? { role: "user", text: turn.content } : { role: "model", text: turn.content },
-  );
+  const messages: AiMessage[] = [];
+  let skipNextAnswer = false;
+  for (const turn of history) {
+    const text = sanitizeUserText(turn.content);
+    if (turn.role === "user") {
+      skipNextAnswer = !text || !isSafeHistoryText(text);
+      if (!skipNextAnswer) messages.push({ role: "user", text });
+      continue;
+    }
+    if (skipNextAnswer || !text || !isSafeHistoryText(text)) {
+      skipNextAnswer = false;
+      continue;
+    }
+    messages.push({ role: "model", text });
+  }
   // A conversation sent to the model must start with the user.
   while (messages[0]?.role === "model") messages.shift();
   return messages;
 }
 
 /**
- * Answers one message. Throws RateLimitError / AiRateLimitError (429) and
- * AiProviderError (503); a safety block becomes a polite refusal (200).
+ * The citations in the shape the browser knows: the user's own requests first,
+ * then everything else in the order the tools ranked it (most relevant first;
+ * guide passages are already re-ranked by hybrid retrieval, so raw similarity
+ * is shown but not re-sorted on).
  */
-export async function chatWithAssistant(
+export function rankCitations(citations: Citation[]): StreamCitation[] {
+  const typeRank = (citation: Citation) => (citation.type === "LICENSING_REQUEST" ? 0 : 1);
+  return citations
+    .map((citation, index) => ({ citation, index }))
+    .sort((a, b) => typeRank(a.citation) - typeRank(b.citation) || a.index - b.index)
+    .map(({ citation }) => ({
+      title: citation.title,
+      sourceType: citation.type,
+      sourceId: citation.id,
+      ...(citation.url ? { url: citation.url } : {}),
+      ...(citation.snippet ? { snippet: citation.snippet } : {}),
+      ...(citation.similarity === undefined ? {} : { similarity: citation.similarity }),
+    }));
+}
+
+/** Thrown when the caller cancelled the run (Stop button, closed drawer, dropped connection). */
+export class AssistantAbortedError extends Error {
+  constructor() {
+    super("The request was cancelled.");
+    this.name = "AbortError";
+  }
+}
+
+// ─────────────────────────── Run ───────────────────────────
+
+export type RunAssistantDeps = {
+  provider?: AiProvider;
+  now?: () => number;
+  /** Cancels the run between steps and the model call in flight. */
+  signal?: AbortSignal;
+  /** Receives progress events. When set, the answer text is streamed if the provider can stream. */
+  onEvent?: (event: AssistantStreamEvent) => void;
+};
+
+/**
+ * Answers one message, reporting progress to `deps.onEvent`.
+ *
+ * Throws RateLimitError / AiRateLimitError (429), AiProviderError (503) and
+ * AssistantAbortedError (cancelled). A prompt blocked by the guardrails or by
+ * the provider's safety filter becomes a polite refusal, not an error.
+ */
+export async function runAssistant(
   input: ChatRequest,
   caller: ChatCaller,
-  deps: { provider?: AiProvider; now?: () => number } = {},
+  deps: RunAssistantDeps = {},
 ): Promise<ChatResponse> {
   const provider = deps.provider ?? getAiProvider();
   const now = deps.now ?? (() => performance.now());
+  const emit = deps.onEvent ?? (() => {});
+  const streaming = Boolean(deps.onEvent);
+  const { signal } = deps;
   const startedAt = now();
   const { user } = caller;
 
@@ -206,11 +290,53 @@ export async function chatWithAssistant(
     return latencyMs;
   };
 
+  const respond = (
+    answer: string,
+    status: AiUsageStatus,
+    latencyMs: number,
+    safety: StreamSafety,
+  ): ChatResponse => {
+    const response: ChatResponse = {
+      answer,
+      citations: [...citations.values()].slice(0, MAX_CITATIONS),
+      toolCalls,
+      disclaimer: AI_DISCLAIMER,
+      usage: { ...usage, provider: provider.name, model: modelUsed, latencyMs: Math.round(latencyMs), status },
+      safety,
+    };
+    emit({ event: "citations", data: { citations: rankCitations(response.citations) } });
+    emit({
+      event: "done",
+      data: {
+        answer: response.answer,
+        disclaimer: response.disclaimer,
+        usage: response.usage,
+        toolCalls: response.toolCalls,
+        safety: response.safety,
+      },
+    });
+    return response;
+  };
+
+  emit({ event: "status", data: { message: "Checking guardrails...", phase: "guardrails" } });
+
   try {
     enforceChatRateLimit(user ? `user:${user.id}` : `ip:${caller.clientKey}`);
   } catch (error) {
     await finish("RATE_LIMITED", "LOCAL_RATE_LIMIT");
     throw error;
+  }
+
+  // Deterministic pre-flight check: a blocked prompt never reaches the model.
+  const verdict = checkPromptGuardrails(input.message);
+  if (!verdict.allowed) {
+    const latencyMs = await finish("BLOCKED", "GUARDRAIL_BLOCKED");
+    emit({ event: "delta", data: { text: verdict.refusal, hop: 0 } });
+    return respond(verdict.refusal, "BLOCKED", latencyMs, {
+      blocked: true,
+      category: verdict.category,
+      responseAdjusted: false,
+    });
   }
 
   // Who is asking comes from the session only.
@@ -219,20 +345,40 @@ export async function chatWithAssistant(
   const tools = getToolDeclarations();
   const messages: AiMessage[] = [
     ...toHistoryMessages(input.history),
-    { role: "user", text: input.message },
+    { role: "user", text: verdict.sanitized },
   ];
 
   let answer = "";
   let status: AiUsageStatus = "SUCCESS";
+  let errorCode: string | undefined;
+  let responseAdjusted = false;
   try {
     for (let hop = 0; ; hop += 1) {
+      if (signal?.aborted) throw new AssistantAbortedError();
       const mayCallTools = hop < MAX_TOOL_HOPS;
-      const turn = await provider.generateWithTools({
+      emit({
+        event: "status",
+        data: { message: hop === 0 ? "Thinking..." : "Reading the results...", phase: "thinking" },
+      });
+
+      const request: GenerateWithToolsInput = {
         systemInstruction,
         messages,
         tools,
         toolMode: mayCallTools ? "auto" : "none",
-      });
+        signal,
+      };
+      let announcedAnswer = false;
+      const turn =
+        streaming && provider.streamWithTools
+          ? await provider.streamWithTools(request, (text) => {
+              if (!announcedAnswer) {
+                announcedAnswer = true;
+                emit({ event: "status", data: { message: "Writing answer...", phase: "answering" } });
+              }
+              emit({ event: "delta", data: { text, hop } });
+            })
+          : await provider.generateWithTools(request);
       if (turn.model) modelUsed = turn.model;
       usage.promptTokens += turn.usage.promptTokens;
       usage.completionTokens += turn.usage.completionTokens;
@@ -255,9 +401,24 @@ export async function chatWithAssistant(
           });
           continue;
         }
+        if (signal?.aborted) throw new AssistantAbortedError();
+        // Only known tool names ever reach the browser.
+        const publicName = TOOL_NAMES.includes(call.name) ? call.name : "unknown_tool";
+        emit({ event: "status", data: { message: `Calling tool: ${publicName}...`, phase: "tool" } });
+        emit({
+          event: "tool_call",
+          data: { name: publicName, label: toolActivityLabel(publicName, "running"), status: "started" },
+        });
+
         const result = await executeTool(call.name, call.args, ctx, { provider });
         toolsCalled.push(call.name);
         toolCalls.push(result.ok ? { name: call.name, ok: true } : { name: call.name, ok: false, error: result.error });
+        emit({
+          event: "tool_call",
+          data: result.ok
+            ? { name: publicName, label: toolActivityLabel(publicName, "done"), status: "completed" }
+            : { name: publicName, label: toolActivityLabel(publicName, "done"), status: "failed", error: result.error },
+        });
         if (result.ok) {
           for (const citation of result.citations ?? []) {
             const key = `${citation.type}:${citation.id}`;
@@ -273,11 +434,29 @@ export async function chatWithAssistant(
       messages.push({ role: "tool", results });
     }
     if (!answer) answer = EMPTY_ANSWER;
+
+    // Post-response boundary: never a claim of having changed data or of legal clearance.
+    const boundary = checkResponseBoundaries(answer);
+    if (boundary.adjusted) {
+      answer = boundary.answer;
+      responseAdjusted = true;
+      errorCode = "RESPONSE_BOUNDARY";
+      logger.warn("AI answer broke a response boundary and was corrected", {
+        violations: boundary.violations.map((violation) => violation.kind),
+      });
+    }
   } catch (error) {
+    if (signal?.aborted || error instanceof AssistantAbortedError) {
+      await finish("ERROR", "CLIENT_ABORTED");
+      throw error instanceof AssistantAbortedError ? error : new AssistantAbortedError();
+    }
     if (error instanceof AiBlockedError) {
       status = "BLOCKED";
+      errorCode = "SAFETY_BLOCK";
       answer = BLOCKED_ANSWER;
       citations.clear();
+      // The streamed text (if any) is replaced by the refusal.
+      emit({ event: "delta", data: { text: BLOCKED_ANSWER, hop: MAX_TOOL_HOPS + 1 } });
     } else if (error instanceof AiRateLimitError) {
       await finish("RATE_LIMITED", "PROVIDER_QUOTA");
       throw error;
@@ -290,18 +469,19 @@ export async function chatWithAssistant(
     }
   }
 
-  const latencyMs = await finish(status, status === "BLOCKED" ? "SAFETY_BLOCK" : undefined);
-  return {
-    answer,
-    citations: [...citations.values()].slice(0, MAX_CITATIONS),
-    toolCalls,
-    disclaimer: AI_DISCLAIMER,
-    usage: {
-      ...usage,
-      provider: provider.name,
-      model: modelUsed,
-      latencyMs: Math.round(latencyMs),
-      status,
-    },
-  };
+  const latencyMs = await finish(status, errorCode);
+  return respond(answer, status, latencyMs, { blocked: false, responseAdjusted });
+}
+
+/**
+ * Answers one message as plain JSON (POST /api/v1/ai/chat). Throws
+ * RateLimitError / AiRateLimitError (429) and AiProviderError (503); a safety
+ * block becomes a polite refusal (200).
+ */
+export function chatWithAssistant(
+  input: ChatRequest,
+  caller: ChatCaller,
+  deps: { provider?: AiProvider; now?: () => number } = {},
+): Promise<ChatResponse> {
+  return runAssistant(input, caller, deps);
 }
