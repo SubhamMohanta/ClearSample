@@ -40,11 +40,11 @@ paths:
   /api/v1/health:
     get:
       tags: [Health]
-      summary: Application and database health
+      summary: Application, database and pgvector health (liveness and readiness probe)
       security: []
       responses:
         "200":
-          description: Everything works.
+          description: The database answers and the pgvector extension is installed.
           content:
             application/json:
               schema:
@@ -53,7 +53,7 @@ paths:
                   - properties:
                       data: { $ref: "#/components/schemas/Health" }
         "503":
-          description: The database cannot be reached. `error.details` holds the health object.
+          description: The database cannot be reached or pgvector is missing. `error.details` holds the health object.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Failure" }
@@ -1100,6 +1100,14 @@ components:
       type: object
       properties:
         status: { type: string, enum: [ok, degraded] }
+        database: { type: string, enum: [up, down] }
+        pgvector:
+          type: boolean
+          description: True when the pgvector ("vector") extension is installed.
+        aiProvider:
+          type: [string, "null"]
+          enum: [gemini, mock, null]
+          description: The configured AI provider name (never a key). null when the environment is invalid.
         timestamp: { type: string, format: date-time }
         uptimeSeconds: { type: integer }
         checks:
@@ -1110,6 +1118,10 @@ components:
               properties:
                 status: { type: string, enum: [up, down] }
                 latencyMs: { type: integer }
+            pgvector:
+              type: object
+              properties:
+                installed: { type: boolean }
 
     Role: { type: string, enum: [PRODUCER, RIGHTS_HOLDER, ADMIN] }
     AccountStatus: { type: string, enum: [ACTIVE, SUSPENDED] }

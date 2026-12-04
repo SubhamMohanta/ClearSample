@@ -8,8 +8,16 @@ export const dynamic = "force-dynamic";
 
 /**
  * GET /api/v1/health
- * Public. Returns 200 when the app and database work, 503 when the database
- * cannot be reached. Monitoring tools rely on the status code.
+ * Public. Liveness and readiness probe for monitoring and deployments.
+ *
+ * 200 when the database answers and the pgvector extension is installed;
+ * 503 when either check fails (the health object is then in error.details).
+ *
+ * Data: { status: "ok" | "degraded", database: "up" | "down", pgvector,
+ *         aiProvider: "gemini" | "mock", timestamp, uptimeSeconds, checks }
+ *
+ * Only names and booleans are reported: never a connection string, an API
+ * key or the text of an underlying error.
  */
 export const GET = withErrorHandling(async () => {
   const health = await getHealthStatus();

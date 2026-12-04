@@ -5,6 +5,12 @@ import { chatRequestSchema } from "@/modules/ai/assistant.service";
 import { createAssistantSseResponse } from "@/modules/ai/sse";
 import { getCurrentUser } from "@/modules/auth/session";
 
+// Never cached: every stream depends on the question and the signed-in user.
+export const dynamic = "force-dynamic";
+// The SSE stream stays open for the whole tool-calling run; without this a
+// serverless platform would cut it off at its default timeout.
+export const maxDuration = 60;
+
 /**
  * POST /api/v1/ai/chat/stream
  * Public. The same assistant as POST /api/v1/ai/chat, answered as a stream of

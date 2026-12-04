@@ -24,6 +24,16 @@ describe("GET /api/v1/health with a working database", () => {
     expect(body.success).toBe(true);
     expect(body.data.status).toBe("ok");
     expect(body.data.checks.database.status).toBe("up");
+    expect(body.data.database).toBe("up");
+  });
+
+  it("confirms the pgvector extension on the migrated database", async () => {
+    const response = await GET(new Request("http://localhost/api/v1/health"), undefined);
+    const body = await response.json();
+
+    expect(body.data.pgvector).toBe(true);
+    // tests/setup/integration-env.ts forces the offline mock provider.
+    expect(body.data.aiProvider).toBe("mock");
   });
 
   it("does not expose the connection string", async () => {
